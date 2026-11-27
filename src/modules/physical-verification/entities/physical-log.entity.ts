@@ -10,6 +10,7 @@ import { PhysicalVerification } from './physical-verification.entity';
 
 export type PhysicalLogAction =
   | 'CREATED'
+  | 'UPDATED'
   | 'SUBMITTED'
   | 'AGENT_ASSIGNED'
   | 'AGENT_REASSIGNED'

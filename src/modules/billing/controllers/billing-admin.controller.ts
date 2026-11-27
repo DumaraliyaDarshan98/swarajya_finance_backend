@@ -27,6 +27,12 @@ export class BillingAdminController {
     return this.billing.getRates();
   }
 
+  /** Full price-sheet history with effective periods. */
+  @Get('rates/history')
+  getRateHistory() {
+    return this.billing.getRateHistory();
+  }
+
   @Put('rates')
   saveRates(@Body() dto: UpdateBillingRatesDto, @Req() req: { user?: AuthedUser }) {
     return this.billing.saveRates(dto, req.user?.sub);

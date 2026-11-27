@@ -59,6 +59,24 @@ export class PhysicalVerificationVisit {
   @Column({ name: 'admin_review_note', type: 'text', nullable: true })
   adminReviewNote: string | null;
 
+  @Column({ name: 'form_template_id', type: 'uuid', nullable: true })
+  formTemplateId: string | null;
+
+  @Column({ name: 'custom_form_answers', type: 'json', nullable: true })
+  customFormAnswers: Record<string, string | string[] | number | boolean | null> | null;
+
+  @Column({
+    name: 'form_match_percent',
+    type: 'decimal',
+    precision: 5,
+    scale: 2,
+    nullable: true,
+  })
+  formMatchPercent: number | null;
+
+  @Column({ name: 'form_auto_approved', type: 'boolean', default: false })
+  formAutoApproved: boolean;
+
   @CreateDateColumn()
   createdAt: Date;
 

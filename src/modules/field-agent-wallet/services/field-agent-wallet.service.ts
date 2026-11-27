@@ -19,13 +19,16 @@ import { ListWithdrawalsQueryDto } from '../dto/list-withdrawals-query.dto';
 import { ReviewWithdrawalDto } from '../dto/review-withdrawal.dto';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { Role } from '../../../common/enums/role.enum';
-import { PHYSICAL_CASE_REWARD_AMOUNT } from '../constants';
+import { DEFAULT_CASE_PRICE, DEFAULT_PETROL_RATE_PER_KM } from '../constants';
 import { PhysicalVerification } from '../../physical-verification/entities/physical-verification.entity';
 import { PhysicalVerificationVisit } from '../../physical-verification/entities/physical-verification-visit.entity';
 import { FieldAssistant } from '../../field-assistance/entities/field-assistant.entity';
 import { FieldAssistantBankAccount } from '../../field-assistance/entities/field-assistant-bank-account.entity';
 import { User } from '../../user/entities/user.entity';
 import { MailService } from '../../mail/services/mail.service';
+import { FieldAgentPayoutSettings } from '../entities/field-agent-payout-settings.entity';
+import { UpdatePayoutSettingsDto } from '../dto/update-payout-settings.dto';
+import { resolveTripDistanceKm } from '../helpers/distance.helper';
 
 type AuthedUser = { role: Role; clientId?: string; sub?: string };
 
@@ -40,15 +43,24 @@ export interface WalletBankAccountView {
   status: 'Active' | 'Inactive';
 }
 
+export interface PayoutSettingsView {
+  casePrice: number;
+  petrolRatePerKm: number;
+  updatedAt: string | null;
+}
+
 export interface WalletSummary {
   balance: number;
   reservedBalance: number;
   availableBalance: number;
+  petrolBalance: number;
+  petrolWithdrawableToday: number;
   totalWithdrawn: number;
   totalEarned: number;
   completedCasesCount: number;
   thisMonthEarning: number;
   earningPerCase: number;
+  petrolRatePerKm: number;
 }
 
 export interface WalletTransactionView {
@@ -61,6 +73,10 @@ export interface WalletTransactionView {
   completedDate: string;
   verificationType: string;
   amount: number;
+  caseAmount: number;
+  petrolAmount: number;
+  distanceKm: number;
+  petrolRatePerKm: number;
   status: 'Credited';
   fieldAgentUserId?: string;
   fieldAgentName?: string;
@@ -85,7 +101,9 @@ export interface FieldAgentDashboardStats {
   monthEarning: number;
   walletBalance: number;
   reservedBalance: number;
+  petrolBalance: number;
   earningPerCase: number;
+  petrolRatePerKm: number;
 }
 
 export interface WithdrawalRequestView {
@@ -120,6 +138,8 @@ export class FieldAgentWalletService {
     private txRepo: Repository<FieldAgentWalletTransaction>,
     @InjectRepository(FieldAgentWithdrawalRequest)
     private withdrawalRepo: Repository<FieldAgentWithdrawalRequest>,
+    @InjectRepository(FieldAgentPayoutSettings)
+    private payoutSettingsRepo: Repository<FieldAgentPayoutSettings>,
     @InjectRepository(PhysicalVerification)
     private physicalRepo: Repository<PhysicalVerification>,
     @InjectRepository(FieldAssistant)
@@ -165,6 +185,9 @@ export class FieldAgentWalletService {
   }
 
   private mapTransaction(tx: FieldAgentWalletTransaction): WalletTransactionView {
+    const caseAmount = this.toNumber(tx.caseAmount);
+    const petrolAmount = this.toNumber(tx.petrolAmount);
+    const amount = this.toNumber(tx.amount) || this.roundMoney(caseAmount + petrolAmount);
     return {
       id: tx.id,
       loanNo: tx.loanNo ?? '—',
@@ -174,11 +197,108 @@ export class FieldAgentWalletService {
       rcuManager: tx.rcuManager ?? '—',
       completedDate: this.formatDate(tx.completedAt),
       verificationType: tx.verificationType ?? '—',
-      amount: this.toNumber(tx.amount),
+      amount,
+      caseAmount: caseAmount || amount,
+      petrolAmount,
+      distanceKm: this.toNumber(tx.distanceKm),
+      petrolRatePerKm: this.toNumber(tx.petrolRatePerKm),
       status: 'Credited',
       fieldAgentUserId: tx.fieldAgentUserId,
       fieldAgentName: tx.fieldAgentName ?? undefined,
     };
+  }
+
+  private mapPayoutSettings(row: FieldAgentPayoutSettings): PayoutSettingsView {
+    return {
+      casePrice: this.toNumber(row.casePrice),
+      petrolRatePerKm: this.toNumber(row.petrolRatePerKm),
+      updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+    };
+  }
+
+  async getOrCreatePayoutSettings(): Promise<FieldAgentPayoutSettings> {
+    const existing = await this.payoutSettingsRepo.find({
+      order: { createdAt: 'ASC' },
+      take: 1,
+    });
+    if (existing[0]) return existing[0];
+    const created = this.payoutSettingsRepo.create({
+      casePrice: DEFAULT_CASE_PRICE,
+      petrolRatePerKm: DEFAULT_PETROL_RATE_PER_KM,
+      updatedBy: null,
+    });
+    return this.payoutSettingsRepo.save(created);
+  }
+
+  async getPayoutSettings(
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PayoutSettingsView>> {
+    if (![Role.SUPER_ADMIN, Role.FIELD_AGENT].includes(user.role)) {
+      throw new ForbiddenException('Access denied');
+    }
+    const row = await this.getOrCreatePayoutSettings();
+    return {
+      code: HttpStatus.OK,
+      message: 'Payout settings fetched successfully',
+      data: this.mapPayoutSettings(row),
+    };
+  }
+
+  async updatePayoutSettings(
+    dto: UpdatePayoutSettingsDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PayoutSettingsView>> {
+    if (user.role !== Role.SUPER_ADMIN) {
+      throw new ForbiddenException('Only super admin can update payout settings');
+    }
+    const row = await this.getOrCreatePayoutSettings();
+    row.casePrice = this.roundMoney(dto.casePrice);
+    row.petrolRatePerKm = this.roundMoney(dto.petrolRatePerKm);
+    row.updatedBy = user.sub ?? null;
+    const saved = await this.payoutSettingsRepo.save(row);
+    return {
+      code: HttpStatus.OK,
+      message: 'Payout settings updated successfully',
+      data: this.mapPayoutSettings(saved),
+    };
+  }
+
+  private dayStart(date = new Date()): Date {
+    const d = new Date(date);
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+
+  private async getTodayPetrolCredited(fieldAgentUserId: string): Promise<number> {
+    const result = await this.txRepo
+      .createQueryBuilder('tx')
+      .select('COALESCE(SUM(tx.petrol_amount), 0)', 'total')
+      .where('tx.field_agent_user_id = :fieldAgentUserId', { fieldAgentUserId })
+      .andWhere('tx.status = :status', { status: 'CREDITED' })
+      .andWhere('tx.completed_at >= :dayStart', { dayStart: this.dayStart() })
+      .getRawOne<{ total: string }>();
+    return this.roundMoney(this.toNumber(result?.total));
+  }
+
+  private async getTodayPetrolWithdrawnOrPending(fieldAgentUserId: string): Promise<number> {
+    const result = await this.withdrawalRepo
+      .createQueryBuilder('wr')
+      .select('COALESCE(SUM(wr.amount), 0)', 'total')
+      .where('wr.field_agent_user_id = :fieldAgentUserId', { fieldAgentUserId })
+      .andWhere('wr.status IN (:...statuses)', { statuses: ['PENDING', 'APPROVED'] })
+      .andWhere('wr.created_at >= :dayStart', { dayStart: this.dayStart() })
+      .getRawOne<{ total: string }>();
+    return this.roundMoney(this.toNumber(result?.total));
+  }
+
+  private async petrolWithdrawableToday(
+    fieldAgentUserId: string,
+    petrolBalance: number,
+  ): Promise<number> {
+    const todayCredited = await this.getTodayPetrolCredited(fieldAgentUserId);
+    const todayUsed = await this.getTodayPetrolWithdrawnOrPending(fieldAgentUserId);
+    const dailyRemaining = this.roundMoney(Math.max(0, todayCredited - todayUsed));
+    return this.roundMoney(Math.min(Math.max(0, petrolBalance), dailyRemaining));
   }
 
   private mapBankAccount(account: FieldAssistantBankAccount): WalletBankAccountView {
@@ -259,6 +379,7 @@ export class FieldAgentWalletService {
       fieldAgentName: fieldAgentName ?? null,
       fieldAgentCode: fieldAgentCode ?? null,
       balance: 0,
+      petrolBalance: 0,
       reservedBalance: 0,
       totalWithdrawn: 0,
       totalEarned: 0,
@@ -339,6 +460,15 @@ export class FieldAgentWalletService {
         });
     if (existing) return;
 
+    const settings = await this.getOrCreatePayoutSettings();
+    const caseAmount = this.roundMoney(this.toNumber(settings.casePrice));
+    const petrolRatePerKm = this.roundMoney(this.toNumber(settings.petrolRatePerKm));
+    const distanceKm = visit
+      ? resolveTripDistanceKm(visit.fieldAgentSubmission?.agentTracking)
+      : resolveTripDistanceKm(record.fieldAgentSubmission?.agentTracking);
+    const petrolAmount = this.roundMoney(distanceKm * petrolRatePerKm);
+    const amount = this.roundMoney(caseAmount + petrolAmount);
+
     const agentUser = await this.userRepo.findOne({ where: { id: agentUserId } });
     const fieldAssistant = await this.fieldAssistantRepo.findOne({
       where: { userId: agentUserId },
@@ -367,7 +497,11 @@ export class FieldAgentWalletService {
       fieldAgentName: agentName,
       physicalVerificationId: record.id,
       physicalVerificationVisitId: visit?.id ?? null,
-      amount: PHYSICAL_CASE_REWARD_AMOUNT,
+      amount,
+      caseAmount,
+      petrolAmount,
+      distanceKm,
+      petrolRatePerKm,
       status: 'CREDITED',
       loanNo: record.agreementNumber,
       customerName: record.customerName,
@@ -375,12 +509,13 @@ export class FieldAgentWalletService {
       location: visit?.addressSnapshot?.city ?? record.city,
       rcuManager: withClient?.client?.companyName ?? null,
       verificationType: record.physicalVerificationType,
-      completedAt: record.reportGeneratedAt ?? new Date(),
+      completedAt: new Date(),
     });
     await this.txRepo.save(tx);
 
-    wallet.balance = this.toNumber(wallet.balance) + PHYSICAL_CASE_REWARD_AMOUNT;
-    wallet.totalEarned = this.toNumber(wallet.totalEarned) + PHYSICAL_CASE_REWARD_AMOUNT;
+    wallet.balance = this.roundMoney(this.toNumber(wallet.balance) + amount);
+    wallet.petrolBalance = this.roundMoney(this.toNumber(wallet.petrolBalance) + petrolAmount);
+    wallet.totalEarned = this.roundMoney(this.toNumber(wallet.totalEarned) + amount);
     wallet.completedCasesCount = (wallet.completedCasesCount ?? 0) + 1;
     wallet.fieldAgentName = agentName;
     if (fieldAssistant?.fieldAgentId) {
@@ -389,15 +524,25 @@ export class FieldAgentWalletService {
     await this.walletRepo.save(wallet);
   }
 
+  /** Credit wallet when a visit is approved (manual or auto). Idempotent per visit. */
+  async creditForVisitApproval(
+    record: PhysicalVerification,
+    visit: PhysicalVerificationVisit,
+  ): Promise<void> {
+    await this.creditAgentForVisit(record, visit);
+  }
+
   async getMySummary(user: AuthedUser): Promise<APIResponseInterface<WalletSummary>> {
     if (user.role !== Role.FIELD_AGENT || !user.sub) {
       throw new ForbiddenException('Only field agents can access wallet summary');
     }
 
     const wallet = await this.getOrCreateWallet(user.sub);
+    const settings = await this.getOrCreatePayoutSettings();
     const thisMonthEarning = await this.getThisMonthEarning(user.sub);
     const reservedBalance = this.roundMoney(this.toNumber(wallet.reservedBalance));
     const balance = this.roundMoney(this.toNumber(wallet.balance));
+    const petrolBalance = this.roundMoney(this.toNumber(wallet.petrolBalance));
 
     return {
       code: HttpStatus.OK,
@@ -406,11 +551,14 @@ export class FieldAgentWalletService {
         balance,
         reservedBalance,
         availableBalance: this.availableBalance(wallet),
+        petrolBalance,
+        petrolWithdrawableToday: await this.petrolWithdrawableToday(user.sub, petrolBalance),
         totalWithdrawn: this.roundMoney(this.toNumber(wallet.totalWithdrawn)),
         totalEarned: this.toNumber(wallet.totalEarned),
         completedCasesCount: wallet.completedCasesCount ?? 0,
         thisMonthEarning,
-        earningPerCase: PHYSICAL_CASE_REWARD_AMOUNT,
+        earningPerCase: this.toNumber(settings.casePrice),
+        petrolRatePerKm: this.toNumber(settings.petrolRatePerKm),
       },
     };
   }
@@ -421,6 +569,7 @@ export class FieldAgentWalletService {
     }
 
     const wallet = await this.getOrCreateWallet(user.sub);
+    const settings = await this.getOrCreatePayoutSettings();
     const thisMonthEarning = await this.getThisMonthEarning(user.sub);
 
     const statusRows = await this.physicalRepo
@@ -447,7 +596,9 @@ export class FieldAgentWalletService {
         monthEarning: thisMonthEarning,
         walletBalance: this.availableBalance(wallet),
         reservedBalance: this.roundMoney(this.toNumber(wallet.reservedBalance)),
-        earningPerCase: PHYSICAL_CASE_REWARD_AMOUNT,
+        petrolBalance: this.roundMoney(this.toNumber(wallet.petrolBalance)),
+        earningPerCase: this.toNumber(settings.casePrice),
+        petrolRatePerKm: this.toNumber(settings.petrolRatePerKm),
       },
     };
   }
@@ -659,7 +810,7 @@ export class FieldAgentWalletService {
         totalWithdrawn: this.roundMoney(totalWithdrawn),
         totalEarned,
         thisMonthEarning: this.toNumber(monthResult?.total),
-        earningPerCase: PHYSICAL_CASE_REWARD_AMOUNT,
+        earningPerCase: this.toNumber((await this.getOrCreatePayoutSettings()).casePrice),
         pendingWithdrawals,
       },
     };
@@ -670,6 +821,8 @@ export class FieldAgentWalletService {
       availableBalance: number;
       reservedBalance: number;
       balance: number;
+      petrolBalance: number;
+      petrolWithdrawableToday: number;
       accounts: WalletBankAccountView[];
       activeAccount: WalletBankAccountView | null;
     }>
@@ -679,6 +832,7 @@ export class FieldAgentWalletService {
     }
 
     const wallet = await this.getOrCreateWallet(user.sub);
+    const petrolBalance = this.roundMoney(this.toNumber(wallet.petrolBalance));
     const assistant = await this.fieldAssistantRepo.findOne({
       where: { userId: user.sub },
       relations: ['bankDetails'],
@@ -694,6 +848,8 @@ export class FieldAgentWalletService {
         availableBalance: this.availableBalance(wallet),
         reservedBalance: this.roundMoney(this.toNumber(wallet.reservedBalance)),
         balance: this.roundMoney(this.toNumber(wallet.balance)),
+        petrolBalance,
+        petrolWithdrawableToday: await this.petrolWithdrawableToday(user.sub, petrolBalance),
         accounts,
         activeAccount,
       },
@@ -745,6 +901,7 @@ export class FieldAgentWalletService {
           fieldAgentName: agentName,
           fieldAgentCode: assistant.fieldAgentId ?? null,
           balance: 0,
+          petrolBalance: 0,
           reservedBalance: 0,
           totalWithdrawn: 0,
           totalEarned: 0,
@@ -753,13 +910,24 @@ export class FieldAgentWalletService {
         wallet = await manager.save(wallet);
       }
 
-      const available = this.availableBalance(wallet);
-      if (amount > available) {
+      const petrolBalance = this.roundMoney(this.toNumber(wallet.petrolBalance));
+      const todayCredited = await this.getTodayPetrolCredited(user.sub!);
+      const todayUsed = await this.getTodayPetrolWithdrawnOrPending(user.sub!);
+      const dailyRemaining = this.roundMoney(Math.max(0, todayCredited - todayUsed));
+      const maxPetrolWithdraw = this.roundMoney(Math.min(petrolBalance, dailyRemaining));
+
+      if (maxPetrolWithdraw < 1) {
         throw new BadRequestException(
-          `Insufficient available balance. Available: ₹${available.toFixed(2)}`,
+          'No petrol amount available to withdraw today. Daily withdrawals are limited to today’s petrol earnings.',
+        );
+      }
+      if (amount > maxPetrolWithdraw) {
+        throw new BadRequestException(
+          `Daily petrol withdrawal limit is ₹${maxPetrolWithdraw.toFixed(2)} (petrol only).`,
         );
       }
 
+      wallet.petrolBalance = this.roundMoney(petrolBalance - amount);
       wallet.reservedBalance = this.roundMoney(this.toNumber(wallet.reservedBalance) + amount);
       wallet.fieldAgentName = agentName;
       if (assistant.fieldAgentId) {
@@ -788,7 +956,7 @@ export class FieldAgentWalletService {
 
     return {
       code: HttpStatus.CREATED,
-      message: 'Withdrawal request submitted successfully. Amount has been reserved.',
+      message: 'Petrol withdrawal request submitted successfully. Amount has been reserved.',
       data: this.mapWithdrawal(saved),
     };
   }
@@ -894,8 +1062,10 @@ export class FieldAgentWalletService {
         wallet.balance = this.roundMoney(balance - amount);
         wallet.reservedBalance = this.roundMoney(reserved - amount);
         wallet.totalWithdrawn = this.roundMoney(this.toNumber(wallet.totalWithdrawn) + amount);
+        // petrolBalance already reduced when the request was created
       } else {
         wallet.reservedBalance = this.roundMoney(reserved - amount);
+        wallet.petrolBalance = this.roundMoney(this.toNumber(wallet.petrolBalance) + amount);
       }
 
       await manager.save(wallet);

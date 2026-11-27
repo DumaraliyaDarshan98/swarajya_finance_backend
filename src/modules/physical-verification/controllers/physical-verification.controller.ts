@@ -24,7 +24,11 @@ import {
 } from '../services/physical-verification.service';
 import { PhysicalVerificationVisitService } from '../services/physical-verification-visit.service';
 import { TelephonyService } from '../../telephony/telephony.service';
-import { UpsertPhysicalVerificationDto } from '../dto/upsert-physical-verification.dto';
+import {
+  UpdatePhysicalCaseStatusDto,
+  UpdatePhysicalPriorityDto,
+  UpsertPhysicalVerificationDto,
+} from '../dto/upsert-physical-verification.dto';
 import { ListPhysicalVerificationQueryDto } from '../dto/list-physical-verification-query.dto';
 import { ListAgentVisitsQueryDto } from '../dto/list-agent-visits-query.dto';
 import { AssignFieldAgentDto } from '../dto/assign-field-agent.dto';
@@ -116,8 +120,12 @@ export class PhysicalVerificationController {
 
   @Post('visits/:visitId/field-agent-submit')
   @Roles(Role.FIELD_AGENT)
-  submitVisitFieldAgentSubmission(@Param('visitId') visitId: string, @Request() req: AuthedReq) {
-    return this.visitService.submitVisitSubmission(visitId, req.user);
+  submitVisitFieldAgentSubmission(
+    @Param('visitId') visitId: string,
+    @Body() dto: import('../dto/physical-form-template.dto').SubmitCustomFormAnswersDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.visitService.submitVisitSubmission(visitId, req.user, dto);
   }
 
   @Patch('visits/:visitId/agent-tracking')
@@ -258,6 +266,26 @@ export class PhysicalVerificationController {
     @Request() req: AuthedReq,
   ) {
     return this.service.update(id, dto, req.user);
+  }
+
+  @Patch(':id/priority')
+  @Roles(Role.SUPER_ADMIN)
+  updatePriority(
+    @Param('id') id: string,
+    @Body() dto: UpdatePhysicalPriorityDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.updatePriority(id, dto, req.user);
+  }
+
+  @Patch(':id/case-status')
+  @Roles(Role.SUPER_ADMIN)
+  updateCaseStatus(
+    @Param('id') id: string,
+    @Body() dto: UpdatePhysicalCaseStatusDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.updateCaseStatus(id, dto, req.user);
   }
 
   @Post(':id/submit')

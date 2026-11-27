@@ -1,9 +1,10 @@
-import { Controller, Get, Param, Patch, Post, Body, Query, Request, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, Patch, Put, Post, Body, Query, Request, UseGuards } from '@nestjs/common';
 import { FieldAgentWalletService } from '../services/field-agent-wallet.service';
 import { ListWalletTransactionsQueryDto } from '../dto/list-wallet-transactions-query.dto';
 import { CreateWithdrawalDto } from '../dto/create-withdrawal.dto';
 import { ListWithdrawalsQueryDto } from '../dto/list-withdrawals-query.dto';
 import { ReviewWithdrawalDto } from '../dto/review-withdrawal.dto';
+import { UpdatePayoutSettingsDto } from '../dto/update-payout-settings.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
@@ -15,6 +16,18 @@ type AuthedReq = { user: { role: Role; clientId?: string; sub?: string } };
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class FieldAgentWalletController {
   constructor(private readonly service: FieldAgentWalletService) {}
+
+  @Get('payout-settings')
+  @Roles(Role.SUPER_ADMIN, Role.FIELD_AGENT)
+  getPayoutSettings(@Request() req: AuthedReq) {
+    return this.service.getPayoutSettings(req.user);
+  }
+
+  @Put('admin/payout-settings')
+  @Roles(Role.SUPER_ADMIN)
+  updatePayoutSettings(@Body() dto: UpdatePayoutSettingsDto, @Request() req: AuthedReq) {
+    return this.service.updatePayoutSettings(dto, req.user);
+  }
 
   @Get('me/summary')
   @Roles(Role.FIELD_AGENT)

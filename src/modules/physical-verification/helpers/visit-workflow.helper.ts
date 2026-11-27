@@ -31,10 +31,18 @@ export function buildVisitsFromParent(
   return visits;
 }
 
+function addressLine(block?: PhysicalAddressBlock | null): string {
+  const parts = [block?.flatPlotNo, block?.buildingName]
+    .map((p) => p?.trim())
+    .filter(Boolean) as string[];
+  if (parts.length) return parts.join(', ');
+  return block?.address?.trim() || '';
+}
+
 export function visitAddressLabel(visit: PhysicalVerificationVisit): string {
   const snap = visit.addressSnapshot;
   const parts = [
-    snap?.address,
+    addressLine(snap),
     snap?.landmark,
     snap?.city,
     snap?.state,
@@ -100,7 +108,7 @@ export function formatPartyAddress(
 ): string {
   if (!party) return '';
   const block = addressType === 'RESIDENTIAL' ? party.residential : party.office;
-  return [block?.address, block?.landmark, block?.city, block?.state, block?.pincode]
+  return [addressLine(block), block?.landmark, block?.city, block?.state, block?.pincode]
     .map((p) => p?.trim())
     .filter(Boolean)
     .join(', ');

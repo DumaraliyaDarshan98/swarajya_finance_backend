@@ -1,5 +1,12 @@
 import { Type } from 'class-transformer';
-import { IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import {
+  IsDateString,
+  IsNumber,
+  IsOptional,
+  IsString,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export class UpdateBillingRatesDto {
   @IsNumber({ maxDecimalPlaces: 2 })
@@ -50,6 +57,20 @@ export class UpdateBillingRatesDto {
   @IsOptional()
   @IsString()
   currency?: string;
+
+  /**
+   * First day this price sheet applies (YYYY-MM-DD).
+   * Defaults to today. Saving with a new date creates a new historical version
+   * and never mutates earlier months' rates.
+   */
+  @IsOptional()
+  @IsDateString()
+  effectiveFrom?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
 }
 
 export class BillingPeriodQueryDto {

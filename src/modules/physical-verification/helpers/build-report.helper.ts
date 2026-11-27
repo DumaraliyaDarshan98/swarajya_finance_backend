@@ -1,169 +1,224 @@
 import type {
-  PhysicalPartyDetails,
+  PhysicalAddressBlock,
   PhysicalReportPayload,
+  PhysicalReportVisitAnswer,
+  PhysicalReportVisitSummary,
 } from '../interfaces/physical-verification.interface';
 import { PhysicalVerification } from '../entities/physical-verification.entity';
 import { PhysicalVerificationVisit } from '../entities/physical-verification-visit.entity';
 import { visitAddressLabel } from './visit-workflow.helper';
+import type { PhysicalFormTemplate } from '../entities/physical-form-template.entity';
+
+function joinCompleteRemarks(
+  remarks?: { title?: string; remark?: string }[] | null,
+): string {
+  if (!Array.isArray(remarks) || !remarks.length) return '';
+  return remarks
+    .map((r) => {
+      const title = r.title?.trim() ?? '';
+      const remark = r.remark?.trim() ?? '';
+      if (!title && !remark) return '';
+      return title && remark ? `${title}: ${remark}` : title || remark;
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+function formatAnswerValue(value: string | string[] | number | boolean | null | undefined): string {
+  if (value == null) return '—';
+  if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  const text = String(value).trim();
+  return text || '—';
+}
+
+function addressParts(block?: PhysicalAddressBlock | null): {
+  state: string;
+  city: string;
+} {
+  return {
+    state: block?.state?.trim() || '',
+    city: block?.city?.trim() || '',
+  };
+}
+
+function collectPhotos(
+  visit: PhysicalVerificationVisit,
+): { label: string; url: string }[] {
+  const submission = visit.fieldAgentSubmission;
+  const photos =
+    visit.addressType === 'RESIDENTIAL'
+      ? submission?.residential?.photos
+      : submission?.office?.photos;
+  if (!photos) return [];
+
+  const entries: { label: string; url: string }[] = [];
+  const push = (label: string, url?: string | null) => {
+    const u = url?.trim();
+    if (u) entries.push({ label, url: u });
+  };
+  push('Location selfie', photos.locationSelfie);
+  push('Name plate selfie', photos.namePlateSelfie);
+  push('Front view', photos.frontView);
+  push('Left side view', photos.leftSideView);
+  push('Right side view', photos.rightSideView);
+  push('Selfie with owner', photos.selfieWithOwner);
+  push('Visiting card', photos.visitingCard);
+  return entries;
+}
+
+function buildAnswers(
+  visit: PhysicalVerificationVisit,
+  template?: PhysicalFormTemplate | null,
+): PhysicalReportVisitAnswer[] {
+  const answers = visit.customFormAnswers ?? {};
+  const fieldMeta = new Map<string, { label: string; sectionTitle: string }>();
+  for (const section of template?.sections ?? []) {
+    for (const field of section.fields ?? []) {
+      fieldMeta.set(field.id, {
+        label: field.label?.trim() || field.id,
+        sectionTitle: section.title?.trim() || '',
+      });
+    }
+  }
+
+  return Object.entries(answers).map(([fieldId, raw]) => {
+    const meta = fieldMeta.get(fieldId);
+    return {
+      fieldId,
+      label: meta?.label || fieldId,
+      value: formatAnswerValue(raw),
+      sectionTitle: meta?.sectionTitle || undefined,
+    };
+  });
+}
+
+function buildVisitSummaries(
+  visits: PhysicalVerificationVisit[],
+  template?: PhysicalFormTemplate | null,
+): PhysicalReportVisitSummary[] {
+  return visits.map((visit) => {
+    const submission = visit.fieldAgentSubmission;
+    const block =
+      visit.addressType === 'RESIDENTIAL'
+        ? submission?.residential
+        : submission?.office;
+    const geo = block?.addressGeo;
+    const agentLoc = submission?.agentLocation;
+
+    return {
+      visitId: visit.id,
+      addressType: visit.addressType === 'RESIDENTIAL' ? 'Residential' : 'Office',
+      addressLabel: visitAddressLabel(visit),
+      status: visit.status,
+      assignedFieldAgentName: visit.assignedFieldAgentName,
+      formMatchPercent:
+        visit.formMatchPercent != null ? Number(visit.formMatchPercent) : null,
+      formAutoApproved: !!visit.formAutoApproved,
+      answers: buildAnswers(visit, template),
+      executiveRemark: block?.executiveRemark?.trim() || null,
+      additionalNote: block?.additionalNote?.trim() || null,
+      submittedAt: submission?.submittedAt || submission?.savedAt || null,
+      latitude: geo?.latitude || agentLoc?.latitude || null,
+      longitude: geo?.longitude || agentLoc?.longitude || null,
+      photos: collectPhotos(visit),
+    };
+  });
+}
+
+function overallStatusFromVisits(visits: PhysicalVerificationVisit[]): {
+  overallStatus: string;
+  autoApproved: boolean;
+  averageMatchPercent: number | null;
+} {
+  if (!visits.length) {
+    return { overallStatus: 'Completed', autoApproved: false, averageMatchPercent: null };
+  }
+  const matches = visits
+    .map((v) => (v.formMatchPercent != null ? Number(v.formMatchPercent) : null))
+    .filter((n): n is number => n != null && !Number.isNaN(n));
+  const averageMatchPercent = matches.length
+    ? Math.round((matches.reduce((a, b) => a + b, 0) / matches.length) * 100) / 100
+    : null;
+  const autoApproved = visits.every((v) => !!v.formAutoApproved);
+  const allApproved = visits.every((v) =>
+    ['APPROVED', 'REPORT_GENERATED'].includes(v.status),
+  );
+  let overallStatus = 'Completed';
+  if (autoApproved) overallStatus = 'Auto Approved';
+  else if (allApproved) overallStatus = 'Approved';
+  else if (visits.some((v) => v.status === 'REJECTED')) overallStatus = 'Rejected';
+  return { overallStatus, autoApproved, averageMatchPercent };
+}
 
 export function buildPhysicalReport(
   record: PhysicalVerification,
   visits: PhysicalVerificationVisit[] = [],
+  template?: PhysicalFormTemplate | null,
 ): PhysicalReportPayload {
   const a = record.applicant;
-  const sampledDocuments = buildSampledDocuments(record, visits);
-  const fieldVisitPhotos = visits.length
-    ? buildFieldVisitPhotosFromVisits(visits)
-    : buildFieldVisitPhotos(a);
+  const residential = addressParts(a?.residential);
+  const office = addressParts(a?.office);
+  const state = residential.state || office.state || '';
+  const city = residential.city || office.city || record.city || '';
+
+  const completeRemarks = Array.isArray(record.completeRemarks)
+    ? record.completeRemarks
+        .map((r) => ({
+          title: r.title?.trim() ?? '',
+          remark: r.remark?.trim() ?? '',
+        }))
+        .filter((r) => r.title || r.remark)
+    : [];
+
+  const trigger =
+    joinCompleteRemarks(completeRemarks) ||
+    record.completeRemark?.trim() ||
+    '';
+
+  const documents = (record.documentTypeVerifications ?? []).map((d) => ({
+    documentType: d.documentType || '',
+    documentPrimaryKey: d.documentPrimaryKey || '',
+    remark: d.remark || '',
+    fileName: d.fileName || '',
+    fileUrl: d.fileUrl,
+  }));
+
+  const visitSummaries = buildVisitSummaries(visits, template);
+  const summary = overallStatusFromVisits(visits);
+  const verifierNames = [
+    ...new Set(
+      visits
+        .map((v) => v.assignedFieldAgentName?.trim())
+        .filter((n): n is string => !!n),
+    ),
+  ].join(', ');
+
+  const now = new Date();
+  const reportDate = now.toLocaleDateString('en-GB');
 
   return {
     caseDetails: {
-      lanNo: a.agreementNumber || record.agreementNumber || '—',
-      state: a.residential?.state || 'Maharashtra',
-      product: a.product || record.product || 'HL',
-      location: a.residential?.city || record.city || 'Mumbai',
-      rcuManagerName: 'RCU Manager',
+      requestNumber: record.agreementNumber || a?.agreementNumber || '',
+      verificationType: record.physicalVerificationType || '',
+      verificationSubCategory: record.verificationSubCategory || '',
+      product: record.product || a?.product || '',
+      priority: record.priority || 'MEDIUM',
+      state: state || '',
+      city: city || '',
+      clientName: (record as any).client?.companyName || undefined,
     },
-    trigger:
-      record.completeRemark?.trim() ||
-      `Visited ${a.customerName} for physical verification.`,
-    sampledDocuments,
-    referNegativeFraud: {
-      desktopCheck: 'Done',
-      verifierName: 'Field Verifier',
-      deDupeCheck: 'Yes',
-      neighbourFeedback: 'Positive',
-    },
+    trigger,
+    completeRemarks,
+    documents,
+    visits: visitSummaries,
     finalReport: {
-      overallStatus: 'POSITIVE',
-      tat: '0',
-      pickUpDate: new Date().toLocaleDateString('en-GB'),
-      reportDate: new Date().toLocaleDateString('en-GB'),
-      localOrOgl: 'Local',
-      vendorName: 'Extreme Financial Services Pvt.Ltd.',
-      verifierName: 'Field Verifier',
+      overallStatus: summary.overallStatus,
+      reportDate,
+      generatedAt: now.toISOString(),
+      verifierNames: verifierNames || record.assignedFieldAgentName || '',
+      autoApproved: summary.autoApproved,
+      averageMatchPercent: summary.averageMatchPercent,
     },
-    fieldVisitPhotos,
   };
-}
-
-function buildSampledDocuments(
-  record: PhysicalVerification,
-  visits: PhysicalVerificationVisit[],
-) {
-  const a = record.applicant;
-  if (!visits.length) {
-    return [
-      {
-        type: 'Residence Profile',
-        verificationRemark: `RESIDENCE PROFILE - Visited ${a.customerName} at ${a.residential?.address || 'N/A'}. Case status marked as Positive.`,
-        additionalNote: record.completeRemark || 'Additional verification notes.',
-      },
-      {
-        type: 'Office Profile',
-        verificationRemark: `OFFICE PROFILE - Verified office address at ${a.office?.address || 'N/A'}.`,
-        additionalNote: 'Office verification completed.',
-      },
-      {
-        type: 'Salary Slip',
-        verificationRemark: 'Salary slip verified and matched with application.',
-        additionalNote: 'Document authenticity confirmed.',
-      },
-    ];
-  }
-
-  return visits.map((visit) => {
-    const label = visit.addressType === 'RESIDENTIAL' ? 'Residence Profile' : 'Office Profile';
-    const submission = visit.fieldAgentSubmission;
-    const remark =
-      visit.addressType === 'RESIDENTIAL'
-        ? submission?.residential?.executiveRemark
-        : submission?.office?.executiveRemark;
-    return {
-      type: label,
-      verificationRemark:
-        remark?.trim() ||
-        `${label.toUpperCase()} - Verified at ${visitAddressLabel(visit)}. Case status marked as Positive.`,
-      additionalNote:
-        (visit.addressType === 'RESIDENTIAL'
-          ? submission?.residential?.additionalNote
-          : submission?.office?.additionalNote) ||
-        record.completeRemark ||
-        'Additional verification notes.',
-    };
-  });
-}
-
-function buildFieldVisitPhotosFromVisits(visits: PhysicalVerificationVisit[]) {
-  return visits.map((visit) => {
-    const submission = visit.fieldAgentSubmission;
-    const geo =
-      visit.addressType === 'RESIDENTIAL'
-        ? submission?.residential?.addressGeo
-        : submission?.office?.addressGeo;
-    const photos =
-      visit.addressType === 'RESIDENTIAL'
-        ? submission?.residential?.photos
-        : submission?.office?.photos;
-
-    const photoEntries: { label: string; url: string }[] = [];
-    if (photos?.locationSelfie) {
-      photoEntries.push({ label: 'Location Selfy Image', url: photos.locationSelfie });
-    }
-    if (photos?.namePlateSelfie) {
-      photoEntries.push({ label: 'Name Plate Selfy Image', url: photos.namePlateSelfie });
-    }
-    if (photos?.frontView) {
-      photoEntries.push({ label: 'Front View image', url: photos.frontView });
-    }
-    if (photos?.visitingCard) {
-      photoEntries.push({ label: 'Visiting Card Image', url: photos.visitingCard });
-    }
-
-    return {
-      addressType: visit.addressType === 'RESIDENTIAL' ? ('Residential' as const) : ('Office' as const),
-      landmarkDetails: geo?.landmarkDetails || visit.addressSnapshot?.landmark || 'Nearby landmark information',
-      longitude: geo?.longitude || submission?.agentLocation?.longitude || '—',
-      latitude: geo?.latitude || submission?.agentLocation?.latitude || '—',
-      googleStreetViewLink: geo?.googleStreetViewLink || 'https://www.google.com/maps/search/',
-      lastUpdate: geo?.lastUpdate || String(new Date().getFullYear()),
-      photos: photoEntries.length
-        ? photoEntries
-        : [{ label: 'Location Selfy Image', url: 'assets/img/location-view.png' }],
-    };
-  });
-}
-
-function buildFieldVisitPhotos(a: PhysicalPartyDetails) {
-  const sets: PhysicalReportPayload['fieldVisitPhotos'] = [];
-  if (a.hasResidentialAddress) {
-    sets.push({
-      addressType: 'Residential',
-      landmarkDetails: a.residential?.landmark || 'Nearby landmark information',
-      longitude: 'LOG123456789',
-      latitude: 'LAT1324658798',
-      googleStreetViewLink: 'https://www.google.com/maps/search/',
-      lastUpdate: String(new Date().getFullYear()),
-      photos: [
-        { label: 'Location Selfy Image', url: 'assets/img/location-view.png' },
-        { label: 'Name Plate Selfy Image', url: 'assets/img/name-plate-view.png' },
-        { label: 'Front View image', url: 'assets/img/fornt-view.png' },
-      ],
-    });
-  }
-  if (a.hasOfficeAddress) {
-    sets.push({
-      addressType: 'Office',
-      landmarkDetails: a.office?.landmark || 'Nearby landmark information',
-      longitude: 'LOG123456789',
-      latitude: 'LAT1324658798',
-      googleStreetViewLink: 'https://www.google.com/maps/search/',
-      lastUpdate: String(new Date().getFullYear()),
-      photos: [
-        { label: 'Location Selfy Image', url: 'assets/img/location-view.png' },
-        { label: 'Visiting Card Image', url: 'assets/img/photos/stree-view3.jpeg' },
-      ],
-    });
-  }
-  return sets;
 }

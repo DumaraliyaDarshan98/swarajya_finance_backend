@@ -2,7 +2,6 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
-  IsObject,
   IsOptional,
   IsString,
   ValidateNested,
@@ -10,20 +9,26 @@ import {
 import { Type } from 'class-transformer';
 
 class AddressBlockDto {
-  @IsOptional() @IsString() address?: string;
+  @IsOptional() @IsString() flatPlotNo?: string;
+  @IsOptional() @IsString() buildingName?: string;
   @IsOptional() @IsString() landmark?: string;
   @IsOptional() @IsString() state?: string;
   @IsOptional() @IsString() city?: string;
   @IsOptional() @IsString() pincode?: string;
   @IsOptional() @IsString() businessName?: string;
+  @IsOptional() @IsString() address?: string;
 }
 
 class PartyDetailsDto {
   @IsOptional() @IsString() customerName?: string;
   @IsOptional() @IsString() agreementNumber?: string;
   @IsOptional() @IsString() product?: string;
+  @IsOptional() @IsString() primaryMobile?: string;
+  @IsOptional() @IsString() secondaryMobile?: string;
   @IsOptional() @IsString() mobile?: string;
   @IsOptional() @IsString() alternateNumber?: string;
+  @IsOptional() @IsString() email?: string;
+  @IsOptional() @IsString() secondaryEmail?: string;
   @IsOptional() @IsBoolean() hasResidentialAddress?: boolean;
   @IsOptional() @IsBoolean() hasOfficeAddress?: boolean;
   @IsOptional() @ValidateNested() @Type(() => AddressBlockDto) residential?: AddressBlockDto;
@@ -38,6 +43,11 @@ class DocumentTypeVerificationDto {
   @IsOptional() @IsString() fileUrl?: string;
 }
 
+class CompleteRemarkItemDto {
+  @IsOptional() @IsString() title?: string;
+  @IsOptional() @IsString() remark?: string;
+}
+
 export class UpsertPhysicalVerificationDto {
   @IsOptional()
   @IsString()
@@ -45,7 +55,20 @@ export class UpsertPhysicalVerificationDto {
 
   @IsOptional()
   @IsString()
+  verificationSubCategory?: string;
+
+  @IsOptional()
+  @IsString()
   fiType?: string;
+
+  /** Request Number (Loan no / Agreement No / Service Req. No. / Serial No.) */
+  @IsOptional()
+  @IsString()
+  requestNumber?: string;
+
+  @IsOptional()
+  @IsString()
+  product?: string;
 
   @IsOptional()
   @ValidateNested()
@@ -61,9 +84,16 @@ export class UpsertPhysicalVerificationDto {
   @Type(() => PartyDetailsDto)
   coApplicant?: PartyDetailsDto;
 
+  /** Legacy single remark text (optional; derived from completeRemarks when provided). */
   @IsOptional()
   @IsString()
   completeRemark?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CompleteRemarkItemDto)
+  completeRemarks?: CompleteRemarkItemDto[];
 
   @IsOptional()
   @IsArray()
@@ -80,4 +110,18 @@ export class SubmitPhysicalVerificationDto {
   @IsOptional()
   @IsIn(['IN_PROGRESS'])
   status?: 'IN_PROGRESS';
+}
+
+export class UpdatePhysicalCaseStatusDto {
+  @IsIn(['IN_PROGRESS', 'ON_HOLD', 'CANCEL', 'REJECTED'])
+  status!: 'IN_PROGRESS' | 'ON_HOLD' | 'CANCEL' | 'REJECTED';
+
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class UpdatePhysicalPriorityDto {
+  @IsIn(['HIGH', 'MEDIUM', 'LOW'])
+  priority!: 'HIGH' | 'MEDIUM' | 'LOW';
 }

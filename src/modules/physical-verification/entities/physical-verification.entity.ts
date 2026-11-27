@@ -37,6 +37,9 @@ export class PhysicalVerification {
   @Column({ name: 'fi_type', type: 'varchar', length: 50, nullable: true })
   fiType: string | null;
 
+  @Column({ name: 'verification_sub_category', type: 'varchar', length: 100, nullable: true })
+  verificationSubCategory: string | null;
+
   @Column({ name: 'applicant', type: 'json' })
   applicant: PhysicalPartyDetails;
 
@@ -46,8 +49,12 @@ export class PhysicalVerification {
   @Column({ name: 'co_applicant', type: 'json', nullable: true })
   coApplicant: PhysicalPartyDetails | null;
 
+  /** Joined text summary for reports / legacy. */
   @Column({ name: 'complete_remark', type: 'text', nullable: true })
   completeRemark: string | null;
+
+  @Column({ name: 'complete_remarks', type: 'json', nullable: true })
+  completeRemarks: { title?: string; remark?: string }[] | null;
 
   @Column({ name: 'document_type_verifications', type: 'json', nullable: true })
   documentTypeVerifications: DocumentTypeVerification[] | null;

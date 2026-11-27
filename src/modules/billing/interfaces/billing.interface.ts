@@ -21,7 +21,14 @@ export interface BillingRatesView {
   monthlyEmailCost: number;
   monthlyOtherCost: number;
   currency: string;
+  /** YYYY-MM-DD — first day this sheet applies */
+  effectiveFrom: string | null;
+  /** YYYY-MM-DD — last day this sheet applies (null = open / current) */
+  effectiveTo: string | null;
+  isActive: boolean;
+  notes: string | null;
   updatedAt: string | null;
+  createdAt: string | null;
 }
 
 export interface BillingLineItem {
@@ -63,6 +70,7 @@ export interface ClientBillDetail {
   currency: string;
   periodFrom: string;
   periodTo: string;
+  /** Rates used for the start of this billing period (display / audit). */
   rates: BillingRatesView;
   usage: BillingUsageCounts;
   totalsByCategory: Record<string, number>;
@@ -78,4 +86,6 @@ export interface ClientBillHistoryMonth {
   periodTo: string;
   totalAmount: number;
   usage: BillingUsageCounts;
+  /** Unit prices that applied for this month (from rates effective on month start). */
+  rates: BillingRatesView;
 }

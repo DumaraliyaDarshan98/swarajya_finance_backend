@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { FieldAgentWallet } from './entities/field-agent-wallet.entity';
 import { FieldAgentWalletTransaction } from './entities/field-agent-wallet-transaction.entity';
 import { FieldAgentWithdrawalRequest } from './entities/field-agent-withdrawal-request.entity';
+import { FieldAgentPayoutSettings } from './entities/field-agent-payout-settings.entity';
 import { FieldAgentWalletService } from './services/field-agent-wallet.service';
 import { FieldAgentWalletController } from './controllers/field-agent-wallet.controller';
 import { PhysicalVerification } from '../physical-verification/entities/physical-verification.entity';
@@ -17,6 +18,7 @@ import { MailModule } from '../mail/mail.module';
       FieldAgentWallet,
       FieldAgentWalletTransaction,
       FieldAgentWithdrawalRequest,
+      FieldAgentPayoutSettings,
       PhysicalVerification,
       FieldAssistant,
       FieldAssistantBankAccount,

@@ -24,6 +24,10 @@ export class FieldAgentWallet {
   @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   balance: number;
 
+  /** Petrol portion available for daily withdrawal (excludes reserved / already withdrawn). */
+  @Column({ name: 'petrol_balance', type: 'decimal', precision: 12, scale: 2, default: 0 })
+  petrolBalance: number;
+
   @Column({ name: 'reserved_balance', type: 'decimal', precision: 12, scale: 2, default: 0 })
   reservedBalance: number;
 

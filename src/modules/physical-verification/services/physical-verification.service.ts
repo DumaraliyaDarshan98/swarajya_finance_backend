@@ -1,7 +1,9 @@
 import {
   BadRequestException,
   ForbiddenException,
+  forwardRef,
   HttpStatus,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -12,7 +14,11 @@ import { join, extname } from 'path';
 import { randomUUID } from 'crypto';
 import { PhysicalVerification } from '../entities/physical-verification.entity';
 import { PhysicalLog, PhysicalLogAction } from '../entities/physical-log.entity';
-import { UpsertPhysicalVerificationDto } from '../dto/upsert-physical-verification.dto';
+import {
+  UpdatePhysicalCaseStatusDto,
+  UpdatePhysicalPriorityDto,
+  UpsertPhysicalVerificationDto,
+} from '../dto/upsert-physical-verification.dto';
 import { ListPhysicalVerificationQueryDto } from '../dto/list-physical-verification-query.dto';
 import { AssignFieldAgentDto } from '../dto/assign-field-agent.dto';
 import { SaveFieldAgentSubmissionDto } from '../dto/save-field-agent-submission.dto';
@@ -33,6 +39,8 @@ import { FieldAgentWalletService } from '../../field-agent-wallet/services/field
 import { PhysicalVerificationVisitService } from './physical-verification-visit.service';
 import { PhysicalVerificationVisit } from '../entities/physical-verification-visit.entity';
 import { TelephonyService } from '../../telephony/telephony.service';
+import { PhysicalFormTemplateService } from './physical-form-template.service';
+import { routeDistanceKm } from '../../field-agent-wallet/helpers/distance.helper';
 
 type AuthedUser = { role: Role; clientId?: string; sub?: string };
 
@@ -42,17 +50,68 @@ const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
 type UploadedFileLike = { buffer: Buffer; mimetype: string; originalname: string; size: number };
 
+const emptyAddress = () => ({
+  flatPlotNo: '',
+  buildingName: '',
+  landmark: '',
+  state: '',
+  city: '',
+  pincode: '',
+  address: '',
+  businessName: '',
+});
+
 const emptyParty = (): PhysicalPartyDetails => ({
   customerName: '',
   agreementNumber: '',
   product: '',
+  primaryMobile: '',
+  secondaryMobile: '',
+  email: '',
+  secondaryEmail: '',
   mobile: '',
   alternateNumber: '',
   hasResidentialAddress: true,
   hasOfficeAddress: false,
-  residential: { address: '', landmark: '', state: '', city: '', pincode: '' },
-  office: { address: '', landmark: '', state: '', city: '', pincode: '', businessName: '' },
+  residential: emptyAddress(),
+  office: { ...emptyAddress(), businessName: '' },
 });
+
+const combineAddressLine = (block?: {
+  flatPlotNo?: string;
+  buildingName?: string;
+  address?: string;
+}): string => {
+  const parts = [block?.flatPlotNo, block?.buildingName]
+    .map((p) => p?.trim())
+    .filter(Boolean) as string[];
+  if (parts.length) return parts.join(', ');
+  return block?.address?.trim() || '';
+};
+
+const normalizeAddress = (
+  block?: Partial<PhysicalPartyDetails['residential']> | null,
+): PhysicalPartyDetails['residential'] => {
+  const base = emptyAddress();
+  if (!block) return base;
+  const flatPlotNo =
+    block.flatPlotNo?.trim() ||
+    (!block.buildingName?.trim() && block.address?.trim() ? block.address.trim() : '') ||
+    '';
+  const buildingName = block.buildingName?.trim() || '';
+  return {
+    ...base,
+    ...block,
+    flatPlotNo,
+    buildingName,
+    landmark: block.landmark ?? '',
+    state: block.state ?? '',
+    city: block.city ?? '',
+    pincode: block.pincode ?? '',
+    businessName: block.businessName ?? '',
+    address: combineAddressLine({ flatPlotNo, buildingName, address: block.address }),
+  };
+};
 
 @Injectable()
 export class PhysicalVerificationService {
@@ -66,8 +125,10 @@ export class PhysicalVerificationService {
     @InjectRepository(FieldAssistant)
     private fieldAssistantRepo: Repository<FieldAssistant>,
     private fieldAgentWalletService: FieldAgentWalletService,
+    @Inject(forwardRef(() => PhysicalVerificationVisitService))
     private visitService: PhysicalVerificationVisitService,
     private telephonyService: TelephonyService,
+    private formTemplateService: PhysicalFormTemplateService,
   ) {}
 
   private normalizeOptional(value?: string | null): string | null {
@@ -81,21 +142,54 @@ export class PhysicalVerificationService {
     dto?: Partial<PhysicalPartyDetails>,
   ): PhysicalPartyDetails {
     const current = base ?? emptyParty();
-    if (!dto) return current;
+    if (!dto) {
+      return {
+        ...current,
+        residential: normalizeAddress(current.residential),
+        office: normalizeAddress(current.office),
+      };
+    }
+    const primaryMobile =
+      this.normalizeOptional(dto.primaryMobile) ??
+      this.normalizeOptional(dto.mobile) ??
+      current.primaryMobile ??
+      current.mobile ??
+      '';
+    const secondaryMobile =
+      this.normalizeOptional(dto.secondaryMobile) ??
+      this.normalizeOptional(dto.alternateNumber) ??
+      current.secondaryMobile ??
+      current.alternateNumber ??
+      '';
     return {
       ...current,
       ...dto,
-      residential: { ...current.residential, ...(dto.residential ?? {}) },
-      office: { ...current.office, ...(dto.office ?? {}) },
+      primaryMobile,
+      secondaryMobile,
+      mobile: primaryMobile,
+      alternateNumber: secondaryMobile,
+      email: this.normalizeOptional(dto.email) ?? current.email ?? '',
+      secondaryEmail:
+        this.normalizeOptional(dto.secondaryEmail) ?? current.secondaryEmail ?? '',
+      residential: normalizeAddress({
+        ...current.residential,
+        ...(dto.residential ?? {}),
+      }),
+      office: normalizeAddress({
+        ...current.office,
+        ...(dto.office ?? {}),
+      }),
     };
   }
 
   private syncSearchFields(record: PhysicalVerification): void {
     const a = record.applicant;
-    record.agreementNumber = this.normalizeOptional(a?.agreementNumber);
+    record.agreementNumber = this.normalizeOptional(
+      a?.agreementNumber ?? (record as any).requestNumber,
+    );
     record.customerName = this.normalizeOptional(a?.customerName);
-    record.product = this.normalizeOptional(a?.product);
-    record.mobile = this.normalizeOptional(a?.mobile);
+    record.product = this.normalizeOptional(a?.product ?? record.product);
+    record.mobile = this.normalizeOptional(a?.primaryMobile ?? a?.mobile);
     record.city = this.normalizeOptional(a?.residential?.city);
   }
 
@@ -103,20 +197,84 @@ export class PhysicalVerificationService {
     dto: UpsertPhysicalVerificationDto,
     existing?: PhysicalVerification,
   ): Partial<PhysicalVerification> {
-    const applicant = this.mergeParty(existing?.applicant, dto.applicant as any);
+    const requestNumber =
+      this.normalizeOptional(dto.requestNumber) ??
+      this.normalizeOptional(dto.applicant?.agreementNumber) ??
+      existing?.agreementNumber ??
+      null;
+    const product =
+      this.normalizeOptional(dto.product) ??
+      this.normalizeOptional(dto.applicant?.product) ??
+      existing?.product ??
+      null;
+    const subCategory =
+      this.normalizeOptional(dto.verificationSubCategory) ??
+      existing?.verificationSubCategory ??
+      null;
+    const fiType =
+      this.normalizeOptional(dto.fiType) ??
+      (dto.physicalVerificationType === 'FI' || existing?.physicalVerificationType === 'FI'
+        ? subCategory
+        : null) ??
+      existing?.fiType ??
+      null;
+
+    const applicantDto = {
+      ...(dto.applicant ?? {}),
+      agreementNumber: requestNumber ?? '',
+      product: product ?? '',
+    } as Partial<PhysicalPartyDetails>;
+
+    const applicant = this.mergeParty(existing?.applicant, applicantDto);
     const coApplicant = dto.hasCoApplicant
-      ? this.mergeParty(existing?.coApplicant ?? emptyParty(), dto.coApplicant as any)
+      ? this.mergeParty(existing?.coApplicant ?? emptyParty(), {
+          ...(dto.coApplicant as any),
+          // Request number & product are shared once at case level.
+          agreementNumber: '',
+          product: '',
+        })
       : emptyParty();
 
     return {
       physicalVerificationType: this.normalizeOptional(dto.physicalVerificationType),
-      fiType: this.normalizeOptional(dto.fiType),
+      verificationSubCategory: subCategory,
+      fiType: this.normalizeOptional(fiType),
       applicant,
       hasCoApplicant: !!dto.hasCoApplicant,
       coApplicant: dto.hasCoApplicant ? coApplicant : emptyParty(),
-      completeRemark: this.normalizeOptional(dto.completeRemark),
-      documentTypeVerifications: (dto.documentTypeVerifications ?? []) as DocumentTypeVerification[],
+      completeRemarks: (() => {
+        if (Array.isArray(dto.completeRemarks)) {
+          return dto.completeRemarks
+            .map((r) => ({
+              title: (r.title ?? '').trim(),
+              remark: (r.remark ?? '').trim(),
+            }))
+            .filter((r) => r.title || r.remark);
+        }
+        return existing?.completeRemarks ?? null;
+      })(),
+      completeRemark: (() => {
+        if (Array.isArray(dto.completeRemarks)) {
+          const joined = dto.completeRemarks
+            .map((r) => {
+              const title = (r.title ?? '').trim();
+              const remark = (r.remark ?? '').trim();
+              if (!title && !remark) return '';
+              return title && remark ? `${title}: ${remark}` : title || remark;
+            })
+            .filter(Boolean)
+            .join('\n');
+          return this.normalizeOptional(joined);
+        }
+        return this.normalizeOptional(dto.completeRemark) ?? existing?.completeRemark ?? null;
+      })(),
+      documentTypeVerifications: (dto.documentTypeVerifications ??
+        existing?.documentTypeVerifications ??
+        []) as DocumentTypeVerification[],
+      // Priority only changes when Super Admin sends it explicitly.
       priority: dto.priority ?? existing?.priority ?? 'MEDIUM',
+      product,
+      agreementNumber: requestNumber,
     };
   }
 
@@ -381,8 +539,10 @@ export class PhysicalVerificationService {
   ): Promise<APIResponseInterface<PhysicalVerification>> {
     const record = await this.findOwned(id, user);
     const visits = await this.visitService.getVisitsForParentId(record.id);
-    const payload = { ...record, visits } as PhysicalVerification & {
-      visits: PhysicalVerificationVisit[];
+    const withRequest = {
+      ...record,
+      visits,
+      requestNumber: record.agreementNumber,
     };
     if (user.role === Role.SUPER_ADMIN) {
       const withClient = await this.repo.findOne({
@@ -392,15 +552,17 @@ export class PhysicalVerificationService {
       return {
         code: HttpStatus.OK,
         message: 'Physical verification fetched successfully',
-        data: { ...(withClient ?? record), visits } as PhysicalVerification & {
-          visits: PhysicalVerificationVisit[];
-        },
+        data: {
+          ...(withClient ?? record),
+          visits,
+          requestNumber: (withClient ?? record).agreementNumber,
+        } as any,
       };
     }
     return {
       code: HttpStatus.OK,
       message: 'Physical verification fetched successfully',
-      data: payload,
+      data: withRequest as any,
     };
   }
 
@@ -432,7 +594,10 @@ export class PhysicalVerificationService {
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('Completed verifications cannot be edited');
     }
-    Object.assign(record, this.mapDtoToFields(dto, record));
+    // Priority is Super Admin only — ignore client-sent priority on general PATCH.
+    const dtoForMap =
+      user.role === Role.SUPER_ADMIN ? dto : { ...dto, priority: undefined };
+    Object.assign(record, this.mapDtoToFields(dtoForMap, record));
     this.syncSearchFields(record);
     const saved = await this.repo.save(record);
     return {
@@ -745,9 +910,16 @@ export class PhysicalVerificationService {
 
     const isDriving = dto.isDriving ?? prevTracking.isDriving;
     const destination = dto.destination ?? prevTracking.destination;
-    const routeHistory = [...(prevTracking.routeHistory ?? [])];
+    const clientHistory = Array.isArray(dto.routeHistory)
+      ? dto.routeHistory.map((p) => ({
+          latitude: String(p.latitude),
+          longitude: String(p.longitude),
+          capturedAt: p.capturedAt,
+        }))
+      : null;
+    const routeHistory = [...(clientHistory?.length ? clientHistory : prevTracking.routeHistory ?? [])];
 
-    if (isDriving) {
+    if (isDriving || !clientHistory?.length) {
       const last = routeHistory[routeHistory.length - 1];
       const isDuplicate =
         last &&
@@ -755,8 +927,8 @@ export class PhysicalVerificationService {
         last.longitude === point.longitude;
       if (!isDuplicate) {
         routeHistory.push(point);
-        if (routeHistory.length > 100) {
-          routeHistory.splice(0, routeHistory.length - 100);
+        if (routeHistory.length > 200) {
+          routeHistory.splice(0, routeHistory.length - 200);
         }
       }
     }
@@ -772,6 +944,13 @@ export class PhysicalVerificationService {
           ? undefined
           : prevTracking.stoppedAt;
 
+    const distanceKm =
+      dto.distanceKm != null && Number.isFinite(Number(dto.distanceKm))
+        ? Math.round(Number(dto.distanceKm) * 100) / 100
+        : !isDriving
+          ? routeDistanceKm(routeHistory)
+          : prevTracking.distanceKm;
+
     record.fieldAgentSubmission = {
       ...existing,
       agentLocation: point,
@@ -781,6 +960,7 @@ export class PhysicalVerificationService {
         startedAt,
         stoppedAt,
         routeHistory,
+        distanceKm: distanceKm != null ? Number(distanceKm) : undefined,
       },
     };
 
@@ -875,6 +1055,49 @@ export class PhysicalVerificationService {
     };
   }
 
+  /**
+   * System/auto completion after form match ≥ threshold (skips SUPER_ADMIN role check).
+   */
+  async systemComplete(
+    id: string,
+    performedByUserId?: string,
+    reason = 'Auto-completed after form match threshold',
+  ): Promise<PhysicalVerification> {
+    const record = await this.repo.findOne({ where: { id } });
+    if (!record) throw new NotFoundException('Physical verification not found');
+    if (record.status === 'REPORT_GENERATED') return record;
+
+    const visits = await this.visitService.getVisitsForParentId(record.id);
+    if (visits.length) {
+      await this.visitService.assertAllVisitsApproved(record.id);
+    }
+
+    let template: Awaited<
+      ReturnType<PhysicalFormTemplateService['resolve']>
+    >['data'] = null;
+    if (record.physicalVerificationType && record.verificationSubCategory) {
+      try {
+        const resolved = await this.formTemplateService.resolve(
+          record.physicalVerificationType,
+          record.verificationSubCategory,
+          false,
+        );
+        template = resolved.data ?? null;
+      } catch {
+        template = null;
+      }
+    }
+
+    record.reportPayload = buildPhysicalReport(record, visits, template);
+    record.status = 'REPORT_GENERATED';
+    record.reportGeneratedAt = new Date();
+    const saved = await this.repo.save(record);
+    await this.fieldAgentWalletService.creditForPhysicalCompletion(saved, visits);
+    await this.addLog(saved.id, 'COMPLETED', reason, performedByUserId);
+    this.telephonyService.triggerFinalReportCall(saved.id, performedByUserId);
+    return saved;
+  }
+
   async complete(
     id: string,
     user: AuthedUser,
@@ -902,26 +1125,80 @@ export class PhysicalVerificationService {
       );
     }
 
-    record.reportPayload = buildPhysicalReport(record, visits);
-    record.status = 'REPORT_GENERATED';
-    record.reportGeneratedAt = new Date();
-    const saved = await this.repo.save(record);
-
-    await this.fieldAgentWalletService.creditForPhysicalCompletion(saved, visits);
-
-    const performerName = await this.resolvePerformerName(user.sub);
-    await this.addLog(
-      saved.id,
-      'COMPLETED',
-      `${performerName ?? 'Super admin'} completed physical verification and generated report`,
+    const saved = await this.systemComplete(
+      id,
       user.sub,
+      `${(await this.resolvePerformerName(user.sub)) ?? 'Super admin'} completed physical verification and generated report`,
     );
-    console.log('[TELEPHONY] Complete success — triggering FINAL_REPORT call for case:', saved.id);
-    this.telephonyService.triggerFinalReportCall(saved.id, user.sub);
 
     return {
       code: HttpStatus.OK,
       message: 'Physical verification completed successfully',
+      data: saved,
+    };
+  }
+
+  async updatePriority(
+    id: string,
+    dto: UpdatePhysicalPriorityDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    if (user.role !== Role.SUPER_ADMIN) {
+      throw new ForbiddenException('Only super admin can update priority');
+    }
+    const record = await this.repo.findOne({ where: { id } });
+    if (!record) throw new NotFoundException('Physical verification not found');
+    if (record.status === 'REPORT_GENERATED' || record.status === 'CANCEL') {
+      throw new BadRequestException('Priority cannot be changed for closed/cancelled cases');
+    }
+    record.priority = dto.priority;
+    const saved = await this.repo.save(record);
+    await this.addLog(
+      saved.id,
+      'UPDATED',
+      `Priority set to ${dto.priority}`,
+      user.sub,
+      { priority: dto.priority },
+    );
+    return {
+      code: HttpStatus.OK,
+      message: 'Priority updated successfully',
+      data: saved,
+    };
+  }
+
+  async updateCaseStatus(
+    id: string,
+    dto: UpdatePhysicalCaseStatusDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    if (user.role !== Role.SUPER_ADMIN) {
+      throw new ForbiddenException('Only super admin can update case status');
+    }
+    const record = await this.repo.findOne({ where: { id } });
+    if (!record) throw new NotFoundException('Physical verification not found');
+    if (record.status === 'REPORT_GENERATED') {
+      throw new BadRequestException('Closed cases cannot change status');
+    }
+    const prev = record.status;
+    record.status = dto.status;
+    if (dto.status === 'REJECTED' && dto.note?.trim()) {
+      record.rejectionReason = dto.note.trim();
+    }
+    if (dto.status === 'ON_HOLD' || dto.status === 'CANCEL') {
+      record.adminReviewNote = dto.note?.trim() || record.adminReviewNote;
+    }
+    const saved = await this.repo.save(record);
+    await this.addLog(
+      saved.id,
+      'UPDATED',
+      `Case status changed from ${prev} to ${dto.status}`,
+      user.sub,
+      { from: prev, to: dto.status, note: dto.note?.trim() || null },
+    );
+    return {
+      code: HttpStatus.OK,
+      message: 'Case status updated successfully',
       data: saved,
     };
   }

@@ -14,7 +14,6 @@ import { CreateClientDto } from '../dto/create-client.dto';
 import { UpdateClientDto } from '../dto/update-client.dto';
 import { RegisterClientDto } from '../dto/register-client.dto';
 import { ListClientsQueryDto } from '../dto/list-clients-query.dto';
-import { ChangeSubscriptionPlanDto } from '../dto/change-subscription-plan.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
@@ -49,14 +48,6 @@ export class ClientsController {
   @Roles(Role.CLIENT_ADMIN, Role.CLIENT_USER)
   getMe(@Request() req: any) {
     return this.service.findMyClient(req.user);
-  }
-
-  /** Switch subscription plan for own organization (payment can be wired later). */
-  @Post('me/change-plan')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.CLIENT_ADMIN)
-  changePlan(@Body() dto: ChangeSubscriptionPlanDto, @Request() req: any) {
-    return this.service.changeMyPlan(req.user, dto.subscriptionPlanId);
   }
 
   @Get(':id')

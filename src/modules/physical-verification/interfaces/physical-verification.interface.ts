@@ -9,25 +9,35 @@ export type PhysicalVerificationStatus =
   | 'APPROVED'
   | 'REJECTED'
   | 'REPORT_GENERATED'
-  | 'FAILED';
+  | 'FAILED'
+  | 'ON_HOLD'
+  | 'CANCEL';
 
 export type { FieldAgentSubmission } from './field-agent-submission.interface';
 
 export interface PhysicalAddressBlock {
-  address: string;
+  flatPlotNo?: string;
+  buildingName?: string;
   landmark: string;
   state: string;
   city: string;
   pincode: string;
   businessName?: string;
+  /** Legacy combined address; kept for older records / visit snapshots. */
+  address?: string;
 }
 
 export interface PhysicalPartyDetails {
   customerName: string;
-  agreementNumber: string;
-  product: string;
-  mobile: string;
-  alternateNumber: string;
+  agreementNumber?: string;
+  product?: string;
+  primaryMobile?: string;
+  secondaryMobile?: string;
+  email?: string;
+  secondaryEmail?: string;
+  /** Legacy aliases */
+  mobile?: string;
+  alternateNumber?: string;
   hasResidentialAddress: boolean;
   hasOfficeAddress: boolean;
   residential: PhysicalAddressBlock;
@@ -42,42 +52,57 @@ export interface DocumentTypeVerification {
   fileUrl?: string;
 }
 
+export interface PhysicalReportVisitAnswer {
+  fieldId: string;
+  label: string;
+  value: string;
+  sectionTitle?: string;
+}
+
+export interface PhysicalReportVisitSummary {
+  visitId: string;
+  addressType: 'Residential' | 'Office';
+  addressLabel: string;
+  status: string;
+  assignedFieldAgentName?: string | null;
+  formMatchPercent?: number | null;
+  formAutoApproved?: boolean;
+  answers: PhysicalReportVisitAnswer[];
+  executiveRemark?: string | null;
+  additionalNote?: string | null;
+  submittedAt?: string | null;
+  latitude?: string | null;
+  longitude?: string | null;
+  photos: { label: string; url: string }[];
+}
+
 export interface PhysicalReportPayload {
   caseDetails: {
-    lanNo: string;
-    state: string;
+    requestNumber: string;
+    verificationType: string;
+    verificationSubCategory: string;
     product: string;
-    location: string;
-    rcuManagerName: string;
+    priority: string;
+    state: string;
+    city: string;
+    clientName?: string;
   };
   trigger: string;
-  sampledDocuments: {
-    type: string;
-    verificationRemark: string;
-    additionalNote: string;
+  completeRemarks: { title: string; remark: string }[];
+  documents: {
+    documentType: string;
+    documentPrimaryKey: string;
+    remark: string;
+    fileName: string;
+    fileUrl?: string;
   }[];
-  referNegativeFraud: {
-    desktopCheck: string;
-    verifierName: string;
-    deDupeCheck: string;
-    neighbourFeedback: string;
-  };
+  visits: PhysicalReportVisitSummary[];
   finalReport: {
     overallStatus: string;
-    tat: string;
-    pickUpDate: string;
     reportDate: string;
-    localOrOgl: string;
-    vendorName: string;
-    verifierName: string;
+    generatedAt: string;
+    verifierNames: string;
+    autoApproved: boolean;
+    averageMatchPercent: number | null;
   };
-  fieldVisitPhotos: {
-    addressType: 'Residential' | 'Office';
-    landmarkDetails: string;
-    longitude: string;
-    latitude: string;
-    googleStreetViewLink: string;
-    lastUpdate: string;
-    photos: { label: string; url: string }[];
-  }[];
 }

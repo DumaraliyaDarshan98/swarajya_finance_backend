@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Between, Repository } from 'typeorm';
 import { BillingRateConfig } from '../entities/billing-rate-config.entity';
@@ -10,7 +10,6 @@ import { PhysicalVerification } from '../../physical-verification/entities/physi
 import type { OcrDocumentsPayload } from '../../ocr-verification/interfaces/ocr-documents-payload.interface';
 import type { ScrapePayload } from '../../digital-verification/interfaces/scrape-payload.interface';
 import type { APIResponseInterface } from '../../../common/interfaces/response.interface';
-import { HttpStatus } from '@nestjs/common';
 import type {
   BillingLineItem,
   BillingRatesView,
@@ -37,6 +36,10 @@ function endOfMonth(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59, 999);
 }
 
+function startOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+}
+
 function parseDateBound(raw: string | undefined, fallback: Date): Date {
   if (!raw?.trim()) return fallback;
   const d = new Date(raw);
@@ -47,7 +50,37 @@ function monthKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-function monthsBetween(from: Date, to: Date): Array<{ year: number; month: number; start: Date; end: Date }> {
+/** Normalize to YYYY-MM-DD (local calendar day). */
+function toDateOnly(input: string | Date | null | undefined, fallback = new Date()): string {
+  const d =
+    typeof input === 'string' && /^\d{4}-\d{2}-\d{2}/.test(input)
+      ? new Date(`${input.slice(0, 10)}T00:00:00`)
+      : input instanceof Date
+        ? input
+        : typeof input === 'string'
+          ? new Date(input)
+          : fallback;
+  const safe = Number.isNaN(d.getTime()) ? fallback : d;
+  const y = safe.getFullYear();
+  const m = String(safe.getMonth() + 1).padStart(2, '0');
+  const day = String(safe.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function dateOnlyToDate(iso: string): Date {
+  return new Date(`${iso.slice(0, 10)}T00:00:00`);
+}
+
+function addDays(iso: string, days: number): string {
+  const d = dateOnlyToDate(iso);
+  d.setDate(d.getDate() + days);
+  return toDateOnly(d);
+}
+
+function monthsBetween(
+  from: Date,
+  to: Date,
+): Array<{ year: number; month: number; start: Date; end: Date }> {
   const out: Array<{ year: number; month: number; start: Date; end: Date }> = [];
   let cursor = startOfMonth(from);
   const last = startOfMonth(to);
@@ -125,37 +158,104 @@ export class BillingService {
       monthlyEmailCost: 0,
       monthlyOtherCost: 0,
       currency: 'INR',
+      effectiveFrom: null,
+      effectiveTo: null,
+      isActive: false,
+      notes: null,
       updatedAt: null,
+      createdAt: null,
     };
   }
 
-  private toRatesView(row: BillingRateConfig | null): BillingRatesView {
-    if (!row) return this.emptyRates();
-    return {
-      id: row.id,
-      ocrDocumentCharge: num(row.ocrDocumentCharge),
-      scrapeSiteCharge: num(row.scrapeSiteCharge),
-      serverCostPerDocument: num(row.serverCostPerDocument),
-      serverCostPerScrape: num(row.serverCostPerScrape),
-      triangulationCost: num(row.triangulationCost),
-      physicalVerificationCost: num(row.physicalVerificationCost),
-      monthlySmsCost: num(row.monthlySmsCost),
-      monthlyEmailCost: num(row.monthlyEmailCost),
-      monthlyOtherCost: num(row.monthlyOtherCost),
-      currency: row.currency || 'INR',
-      updatedAt: row.updatedAt?.toISOString?.() ?? null,
-    };
+  private async loadRateRows(): Promise<BillingRateConfig[]> {
+    return this.ratesRepo.find({
+      order: { effectiveFrom: 'DESC', createdAt: 'DESC' },
+    });
+  }
+
+  private withPeriodBounds(
+    rows: BillingRateConfig[],
+    today = toDateOnly(new Date()),
+  ): BillingRatesView[] {
+    // Ascending for period math, then reverse for API (newest first).
+    const asc = [...rows].sort((a, b) => {
+      const af = toDateOnly(a.effectiveFrom);
+      const bf = toDateOnly(b.effectiveFrom);
+      if (af === bf) {
+        return (b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0);
+      }
+      return af < bf ? -1 : 1;
+    });
+
+    const views: BillingRatesView[] = [];
+    for (let i = 0; i < asc.length; i++) {
+      const row = asc[i];
+      const from = toDateOnly(row.effectiveFrom);
+      const next = asc[i + 1];
+      const effectiveTo = next ? addDays(toDateOnly(next.effectiveFrom), -1) : null;
+      const isActive =
+        from <= today && (effectiveTo == null || effectiveTo >= today);
+      views.push({
+        id: row.id,
+        ocrDocumentCharge: num(row.ocrDocumentCharge),
+        scrapeSiteCharge: num(row.scrapeSiteCharge),
+        serverCostPerDocument: num(row.serverCostPerDocument),
+        serverCostPerScrape: num(row.serverCostPerScrape),
+        triangulationCost: num(row.triangulationCost),
+        physicalVerificationCost: num(row.physicalVerificationCost),
+        monthlySmsCost: num(row.monthlySmsCost),
+        monthlyEmailCost: num(row.monthlyEmailCost),
+        monthlyOtherCost: num(row.monthlyOtherCost),
+        currency: row.currency || 'INR',
+        effectiveFrom: from,
+        effectiveTo,
+        isActive,
+        notes: row.notes ?? null,
+        updatedAt: row.updatedAt?.toISOString?.() ?? null,
+        createdAt: row.createdAt?.toISOString?.() ?? null,
+      });
+    }
+    return views.reverse();
+  }
+
+  /** Pick the price sheet effective on a calendar day. */
+  private pickRatesForDate(
+    rows: BillingRateConfig[],
+    when: Date | string,
+  ): BillingRatesView {
+    if (!rows.length) return this.emptyRates();
+    const day = toDateOnly(when);
+    const sorted = [...rows].sort((a, b) => {
+      const af = toDateOnly(a.effectiveFrom);
+      const bf = toDateOnly(b.effectiveFrom);
+      if (af === bf) {
+        return (b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0);
+      }
+      return af < bf ? 1 : -1; // DESC
+    });
+    const match =
+      sorted.find((r) => toDateOnly(r.effectiveFrom) <= day) ?? sorted[sorted.length - 1];
+    const views = this.withPeriodBounds(rows, day);
+    return views.find((v) => v.id === match.id) ?? this.emptyRates();
   }
 
   async getRates(): Promise<APIResponseInterface<BillingRatesView>> {
-    const row = await this.ratesRepo.find({
-      order: { updatedAt: 'DESC' },
-      take: 1,
-    });
+    const rows = await this.loadRateRows();
+    const today = toDateOnly(new Date());
+    const active = this.pickRatesForDate(rows, today);
     return {
       code: HttpStatus.OK,
       message: 'Billing rates fetched',
-      data: this.toRatesView(row[0] ?? null),
+      data: { ...active, isActive: !!active.id },
+    };
+  }
+
+  async getRateHistory(): Promise<APIResponseInterface<BillingRatesView[]>> {
+    const rows = await this.loadRateRows();
+    return {
+      code: HttpStatus.OK,
+      message: 'Billing rate history fetched',
+      data: this.withPeriodBounds(rows),
     };
   }
 
@@ -163,18 +263,22 @@ export class BillingService {
     dto: UpdateBillingRatesDto,
     userId?: string,
   ): Promise<APIResponseInterface<BillingRatesView>> {
+    const effectiveFrom = toDateOnly(dto.effectiveFrom || new Date());
+
     let row =
       (
         await this.ratesRepo.find({
-          order: { updatedAt: 'DESC' },
+          where: { effectiveFrom },
+          order: { createdAt: 'DESC' },
           take: 1,
         })
       )[0] ?? null;
 
     if (!row) {
-      row = this.ratesRepo.create();
+      row = this.ratesRepo.create({ effectiveFrom });
     }
 
+    row.effectiveFrom = effectiveFrom;
     row.ocrDocumentCharge = dto.ocrDocumentCharge;
     row.scrapeSiteCharge = dto.scrapeSiteCharge;
     row.serverCostPerDocument = dto.serverCostPerDocument;
@@ -186,12 +290,16 @@ export class BillingService {
     row.monthlyOtherCost = dto.monthlyOtherCost;
     row.currency = (dto.currency || 'INR').trim().toUpperCase() || 'INR';
     row.updatedBy = userId ?? null;
+    row.notes = dto.notes?.trim() || null;
 
-    const saved = await this.ratesRepo.save(row);
+    await this.ratesRepo.save(row);
+    const rows = await this.loadRateRows();
+    const view = this.pickRatesForDate(rows, effectiveFrom);
+
     return {
       code: HttpStatus.OK,
-      message: 'Billing rates saved',
-      data: this.toRatesView(saved),
+      message: `Billing rates saved for ${effectiveFrom}. Earlier months keep their original prices.`,
+      data: view,
     };
   }
 
@@ -201,11 +309,16 @@ export class BillingService {
     return client;
   }
 
+  /**
+   * Build a bill for [from, to]. Each line item uses the rate sheet that was
+   * effective on its occurrence date — so November stays at Nov prices even
+   * after December rates are updated.
+   */
   private async buildBillForClient(
     client: Client,
     from: Date,
     to: Date,
-    rates: BillingRatesView,
+    rateRows: BillingRateConfig[],
   ): Promise<ClientBillDetail> {
     const lineItems: BillingLineItem[] = [];
     let lineSeq = 0;
@@ -222,7 +335,8 @@ export class BillingService {
       monthsCovered: 0,
     };
 
-    // --- OCR cases in period (charge only successful OCR docs + successful scrapes) ---
+    const periodRates = this.pickRatesForDate(rateRows, from);
+
     const ocrRows = await this.ocrRepo.find({
       where: {
         clientId: client.id,
@@ -232,7 +346,9 @@ export class BillingService {
     });
 
     for (const ocr of ocrRows) {
-      const when = (ocr.reportGeneratedAt ?? ocr.updatedAt ?? ocr.createdAt).toISOString();
+      const whenDate = ocr.reportGeneratedAt ?? ocr.updatedAt ?? ocr.createdAt;
+      const when = whenDate.toISOString();
+      const rates = this.pickRatesForDate(rateRows, whenDate);
       const docs = countSuccessfulOcrDocs(ocr.documentsPayload);
       for (const doc of docs) {
         usage.successfulOcrDocuments += 1;
@@ -248,7 +364,7 @@ export class BillingService {
           description: `Successful OCR — ${doc.label}${doc.fileName ? ` (${doc.fileName})` : ''}`,
           referenceType: 'ocr',
           referenceId: ocr.id,
-          meta: { documentKey: doc.key },
+          meta: { documentKey: doc.key, rateEffectiveFrom: rates.effectiveFrom },
         });
         if (srvAmt > 0) {
           pushLine({
@@ -261,7 +377,7 @@ export class BillingService {
             description: `Server cost for OCR document — ${doc.label}`,
             referenceType: 'ocr',
             referenceId: ocr.id,
-            meta: { documentKey: doc.key },
+            meta: { documentKey: doc.key, rateEffectiveFrom: rates.effectiveFrom },
           });
         }
       }
@@ -282,7 +398,7 @@ export class BillingService {
           description: `Successful site scrape — ${scrape.key} (from OCR case)`,
           referenceType: 'ocr',
           referenceId: ocr.id,
-          meta: { scrapeKey: scrape.key, source: 'ocr' },
+          meta: { scrapeKey: scrape.key, source: 'ocr', rateEffectiveFrom: rates.effectiveFrom },
         });
         if (scrapeSrv > 0) {
           pushLine({
@@ -295,13 +411,12 @@ export class BillingService {
             description: `Server cost for scrape — ${scrape.key}`,
             referenceType: 'ocr',
             referenceId: ocr.id,
-            meta: { scrapeKey: scrape.key, source: 'ocr' },
+            meta: { scrapeKey: scrape.key, source: 'ocr', rateEffectiveFrom: rates.effectiveFrom },
           });
         }
       }
     }
 
-    // --- Digital verification scrapes + triangulation ---
     const digitalRows = await this.digitalRepo.find({
       where: {
         clientId: client.id,
@@ -313,7 +428,9 @@ export class BillingService {
     const triangulationEnabled = !!client.setting?.triangulation;
 
     for (const dig of digitalRows) {
-      const when = (dig.reportGeneratedAt ?? dig.updatedAt ?? dig.createdAt).toISOString();
+      const whenDate = dig.reportGeneratedAt ?? dig.updatedAt ?? dig.createdAt;
+      const when = whenDate.toISOString();
+      const rates = this.pickRatesForDate(rateRows, whenDate);
       const scrapes = countSuccessfulScrapes(dig.scrapePayload);
       for (const scrape of scrapes) {
         usage.successfulScrapes += 1;
@@ -330,7 +447,11 @@ export class BillingService {
           description: `Successful site scrape — ${scrape.key} (from digital verification)`,
           referenceType: 'digital',
           referenceId: dig.id,
-          meta: { scrapeKey: scrape.key, source: 'digital' },
+          meta: {
+            scrapeKey: scrape.key,
+            source: 'digital',
+            rateEffectiveFrom: rates.effectiveFrom,
+          },
         });
         if (scrapeSrv > 0) {
           pushLine({
@@ -343,7 +464,11 @@ export class BillingService {
             description: `Server cost for scrape — ${scrape.key}`,
             referenceType: 'digital',
             referenceId: dig.id,
-            meta: { scrapeKey: scrape.key, source: 'digital' },
+            meta: {
+              scrapeKey: scrape.key,
+              source: 'digital',
+              rateEffectiveFrom: rates.effectiveFrom,
+            },
           });
         }
       }
@@ -365,11 +490,11 @@ export class BillingService {
           description: `Triangulation case completed — digital verification ${dig.id.slice(0, 8)}…`,
           referenceType: 'digital',
           referenceId: dig.id,
+          meta: { rateEffectiveFrom: rates.effectiveFrom },
         });
       }
     }
 
-    // --- Physical verification (only completed reports) ---
     const physicalRows = await this.physicalRepo.find({
       where: {
         clientId: client.id,
@@ -381,7 +506,9 @@ export class BillingService {
 
     for (const phys of physicalRows) {
       usage.physicalVerifications += 1;
-      const when = (phys.reportGeneratedAt ?? phys.updatedAt ?? phys.createdAt).toISOString();
+      const whenDate = phys.reportGeneratedAt ?? phys.updatedAt ?? phys.createdAt;
+      const when = whenDate.toISOString();
+      const rates = this.pickRatesForDate(rateRows, whenDate);
       const amt = money(rates.physicalVerificationCost);
       pushLine({
         category: 'PHYSICAL_VERIFICATION',
@@ -395,55 +522,59 @@ export class BillingService {
         }`,
         referenceType: 'physical',
         referenceId: phys.id,
+        meta: { rateEffectiveFrom: rates.effectiveFrom },
       });
     }
 
-    // --- Monthly fixed costs (SMS / Email / Other) for each overlapping month ---
     const months = monthsBetween(from, to);
     usage.monthsCovered = months.length;
     for (const m of months) {
+      const monthRates = this.pickRatesForDate(rateRows, m.start);
       const label = m.start.toLocaleString('en-IN', {
         month: 'long',
         year: 'numeric',
       });
       const stamp = m.end.toISOString();
-      if (money(rates.monthlySmsCost) > 0) {
+      if (money(monthRates.monthlySmsCost) > 0) {
         pushLine({
           category: 'MONTHLY_SMS',
           categoryLabel: 'SMS (monthly)',
           occurredAt: stamp,
           quantity: 1,
-          unitRate: money(rates.monthlySmsCost),
-          amount: money(rates.monthlySmsCost),
+          unitRate: money(monthRates.monthlySmsCost),
+          amount: money(monthRates.monthlySmsCost),
           description: `Monthly SMS cost — ${label}`,
           referenceType: 'monthly',
           referenceId: monthKey(m.start),
+          meta: { rateEffectiveFrom: monthRates.effectiveFrom },
         });
       }
-      if (money(rates.monthlyEmailCost) > 0) {
+      if (money(monthRates.monthlyEmailCost) > 0) {
         pushLine({
           category: 'MONTHLY_EMAIL',
           categoryLabel: 'Email (monthly)',
           occurredAt: stamp,
           quantity: 1,
-          unitRate: money(rates.monthlyEmailCost),
-          amount: money(rates.monthlyEmailCost),
+          unitRate: money(monthRates.monthlyEmailCost),
+          amount: money(monthRates.monthlyEmailCost),
           description: `Monthly email cost — ${label}`,
           referenceType: 'monthly',
           referenceId: monthKey(m.start),
+          meta: { rateEffectiveFrom: monthRates.effectiveFrom },
         });
       }
-      if (money(rates.monthlyOtherCost) > 0) {
+      if (money(monthRates.monthlyOtherCost) > 0) {
         pushLine({
           category: 'MONTHLY_OTHER',
           categoryLabel: 'Other (monthly)',
           occurredAt: stamp,
           quantity: 1,
-          unitRate: money(rates.monthlyOtherCost),
-          amount: money(rates.monthlyOtherCost),
+          unitRate: money(monthRates.monthlyOtherCost),
+          amount: money(monthRates.monthlyOtherCost),
           description: `Other monthly cost — ${label}`,
           referenceType: 'monthly',
           referenceId: monthKey(m.start),
+          meta: { rateEffectiveFrom: monthRates.effectiveFrom },
         });
       }
     }
@@ -465,10 +596,10 @@ export class BillingService {
       clientId: client.id,
       companyName: client.companyName || client.email || client.id,
       email: client.email ?? null,
-      currency: rates.currency,
+      currency: periodRates.currency,
       periodFrom: from.toISOString(),
       periodTo: to.toISOString(),
-      rates,
+      rates: periodRates,
       usage,
       totalsByCategory,
       totalAmount,
@@ -485,8 +616,8 @@ export class BillingService {
     const now = new Date();
     const from = parseDateBound(fromRaw, startOfMonth(now));
     const to = parseDateBound(toRaw, endOfMonth(now));
-    const ratesRes = await this.getRates();
-    const bill = await this.buildBillForClient(client, from, to, ratesRes.data!);
+    const rateRows = await this.loadRateRows();
+    const bill = await this.buildBillForClient(client, from, to, rateRows);
     return {
       code: HttpStatus.OK,
       message: 'Client bill calculated',
@@ -498,10 +629,8 @@ export class BillingService {
     clientId: string,
   ): Promise<APIResponseInterface<ClientBillHistoryMonth[]>> {
     const client = await this.requireClient(clientId);
-    const ratesRes = await this.getRates();
-    const rates = ratesRes.data!;
+    const rateRows = await this.loadRateRows();
 
-    // Earliest activity across OCR / digital / physical
     const [ocrMin, digMin, physMin] = await Promise.all([
       this.ocrRepo
         .createQueryBuilder('o')
@@ -533,16 +662,13 @@ export class BillingService {
       };
     }
 
-    const earliest = startOfMonth(
-      dates.reduce((a, b) => (a < b ? a : b)),
-    );
+    const earliest = startOfMonth(dates.reduce((a, b) => (a < b ? a : b)));
     const latest = startOfMonth(new Date());
     const months = monthsBetween(earliest, latest);
     const history: ClientBillHistoryMonth[] = [];
 
     for (const m of months) {
-      const bill = await this.buildBillForClient(client, m.start, m.end, rates);
-      // Skip empty months with zero activity and zero monthly fees configured
+      const bill = await this.buildBillForClient(client, m.start, m.end, rateRows);
       if (
         bill.totalAmount <= 0 &&
         bill.usage.successfulOcrDocuments === 0 &&
@@ -560,6 +686,7 @@ export class BillingService {
         periodTo: m.end.toISOString(),
         totalAmount: bill.totalAmount,
         usage: bill.usage,
+        rates: bill.rates,
       });
     }
 
@@ -593,8 +720,8 @@ export class BillingService {
       .take(limit)
       .getManyAndCount();
 
-    const ratesRes = await this.getRates();
-    const rates = ratesRes.data!;
+    const rateRows = await this.loadRateRows();
+    const rates = this.pickRatesForDate(rateRows, new Date());
     const now = new Date();
     const monthFrom = startOfMonth(now);
     const monthTo = endOfMonth(now);
@@ -602,8 +729,8 @@ export class BillingService {
 
     const data: ClientBillSummary[] = [];
     for (const client of clients) {
-      const current = await this.buildBillForClient(client, monthFrom, monthTo, rates);
-      const lifetime = await this.buildBillForClient(client, lifeFrom, monthTo, rates);
+      const current = await this.buildBillForClient(client, monthFrom, monthTo, rateRows);
+      const lifetime = await this.buildBillForClient(client, lifeFrom, monthTo, rateRows);
       data.push({
         clientId: client.id,
         companyName: client.companyName || client.email || client.id,
@@ -623,12 +750,10 @@ export class BillingService {
     };
   }
 
-  /** Lightweight map of clientId → current month bill total (for client listing). */
   async getCurrentMonthTotalsMap(
     clientIds: string[],
   ): Promise<APIResponseInterface<Record<string, number>>> {
-    const ratesRes = await this.getRates();
-    const rates = ratesRes.data!;
+    const rateRows = await this.loadRateRows();
     const now = new Date();
     const from = startOfMonth(now);
     const to = endOfMonth(now);
@@ -638,7 +763,7 @@ export class BillingService {
       if (!id) continue;
       try {
         const client = await this.requireClient(id);
-        const bill = await this.buildBillForClient(client, from, to, rates);
+        const bill = await this.buildBillForClient(client, from, to, rateRows);
         map[id] = bill.totalAmount;
       } catch {
         map[id] = 0;

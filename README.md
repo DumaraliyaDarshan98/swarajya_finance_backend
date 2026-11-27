@@ -66,6 +66,7 @@ Protected routes use `JwtAuthGuard` + `RolesGuard`. Login returns a `permissions
 
 | Doc | Topic |
 |-----|--------|
+| [docs/DATABASE.md](./docs/DATABASE.md) | DB sync, SQL patches, local & server release |
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | Layout, request flow, modules |
 | [docs/PHYSICAL_VERIFICATION_FLOW.md](./docs/PHYSICAL_VERIFICATION_FLOW.md) | Physical status machine |
 | [docs/PHYSICAL_VERIFICATION_BACKEND.md](./docs/PHYSICAL_VERIFICATION_BACKEND.md) | Physical APIs & telephony |
@@ -87,6 +88,7 @@ Protected routes use `JwtAuthGuard` + `RolesGuard`. Login returns a `permissions
 | `npm run create-super-admin` | Upsert default super admin |
 | `npm run seed:rcu-triggers` / `seed:forensic-checks` / `seed:portal-list` | Seed catalogs (`--force` to replace) |
 | `npm run db:clean` | Wipe DB data (dev) |
+| `npm run fix:wallet-schema` | Add `reserved_balance` + withdrawal table if missing |
 | `npm run migration:run` | Run TypeORM migrations |
 
 ## Related apps

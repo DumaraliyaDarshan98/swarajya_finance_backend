@@ -2,9 +2,7 @@ import {
   IsEmail,
   IsOptional,
   IsString,
-  IsUUID,
   Matches,
-  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -132,9 +130,4 @@ export class UpdateClientDto {
   @ValidateNested()
   @Type(() => ClientSettingsDto)
   setting?: ClientSettingsDto;
-
-  @IsOptional()
-  @ValidateIf((_, v) => v != null && v !== '')
-  @IsUUID()
-  subscriptionPlanId?: string | null;
 }

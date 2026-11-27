@@ -22,7 +22,8 @@ import { FieldAssistantPreviousEmployment } from '../entities/field-assistant-pr
 import { FieldAssistantIdSequence } from '../entities/field-assistant-id-sequence.entity';
 import { UsersService } from '../../user/services/users.service';
 import { MailService } from '../../mail/services/mail.service';
-import { PHYSICAL_CASE_REWARD_AMOUNT } from '../../field-agent-wallet/constants';
+import { DEFAULT_CASE_PRICE, DEFAULT_PETROL_RATE_PER_KM } from '../../field-agent-wallet/constants';
+import { FieldAgentWalletService } from '../../field-agent-wallet/services/field-agent-wallet.service';
 
 export interface FieldAgentOnboardingPayload {
   isAcceptTermAndCondition: boolean;
@@ -106,6 +107,7 @@ export class FieldAssistanceService {
     private readonly seqRepo: Repository<FieldAssistantIdSequence>,
     private readonly usersService: UsersService,
     private readonly mailService: MailService,
+    private readonly walletService: FieldAgentWalletService,
   ) {}
 
   private calculateAge(dob: string): number | null {
@@ -896,7 +898,10 @@ export class FieldAssistanceService {
     };
   }
 
-  private buildOnboardingPayload(fa: FieldAssistant): FieldAgentOnboardingPayload {
+  private buildOnboardingPayload(
+    fa: FieldAssistant,
+    rates?: { casePrice: number; petrolRatePerKm: number },
+  ): FieldAgentOnboardingPayload {
     const fullName =
       fa.fullName?.trim() || `${fa.firstName} ${fa.lastName}`.trim();
     const joiningDate = fa.joiningDate ?? null;
@@ -906,7 +911,8 @@ export class FieldAssistanceService {
       fa.fieldOrChoiceDepartment === 'Field'
         ? 'Field Operations'
         : 'Verification Operations';
-    const perCaseAmount = PHYSICAL_CASE_REWARD_AMOUNT;
+    const perCaseAmount = rates?.casePrice ?? DEFAULT_CASE_PRICE;
+    const petrolRate = rates?.petrolRatePerKm ?? DEFAULT_PETROL_RATE_PER_KM;
     const issueDate = joiningDate ?? new Date().toISOString().slice(0, 10);
 
     return {
@@ -963,11 +969,11 @@ export class FieldAssistanceService {
           'Please confirm that the joining date and reporting details shown above are correct. Contact HR if any correction is required before accepting.',
       },
       petrolRate: {
-        ratePerKm: 12,
+        ratePerKm: petrolRate,
         currency: 'INR',
         effectiveFrom: issueDate,
-        reimbursementCycle: 'Monthly with supporting travel logs',
-        note: 'Petrol reimbursement applies to approved field visits as per company travel policy.',
+        reimbursementCycle: 'Daily petrol withdrawal (approved trip km × rate)',
+        note: `Petrol reimbursement is ₹${petrolRate}/km based on trip tracking. Agents may withdraw petrol earnings daily (petrol only).`,
       },
       jobProfile: {
         role: 'Field Verification Agent',
@@ -1022,10 +1028,14 @@ export class FieldAssistanceService {
     if (!fa) {
       throw new NotFoundException('Field assistant profile not found');
     }
+    const settings = await this.walletService.getOrCreatePayoutSettings();
     return {
       code: HttpStatus.OK,
       message: 'Field agent onboarding fetched successfully',
-      data: this.buildOnboardingPayload(fa),
+      data: this.buildOnboardingPayload(fa, {
+        casePrice: Number(settings.casePrice) || DEFAULT_CASE_PRICE,
+        petrolRatePerKm: Number(settings.petrolRatePerKm) || DEFAULT_PETROL_RATE_PER_KM,
+      }),
     };
   }
 

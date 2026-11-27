@@ -105,6 +105,8 @@ export interface AgentDrivingTracking {
   startedAt?: string;
   stoppedAt?: string;
   routeHistory: GeoLocation[];
+  /** Persisted trip distance in km (computed on trip end). */
+  distanceKm?: number;
 }
 
 export interface FieldAgentSubmission {

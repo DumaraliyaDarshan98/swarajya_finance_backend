@@ -5,14 +5,9 @@ import { User } from '../user/entities/user.entity';
 import { ClientsService } from './services/clients.service';
 import { ClientsController } from './controllers/clients.controller';
 import { MailModule } from '../mail/mail.module';
-import { SubscriptionPlanModule } from '../subscription-plan/subscription-plan.module';
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Client, User]),
-    MailModule,
-    SubscriptionPlanModule,
-  ],
+  imports: [TypeOrmModule.forFeature([Client, User]), MailModule],
   providers: [ClientsService],
   controllers: [ClientsController],
 })

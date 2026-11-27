@@ -33,4 +33,9 @@ export class SaveVisitFieldAgentSubmissionDto {
   @IsOptional()
   @IsBoolean()
   verifyOffice?: boolean;
+
+  /** Dynamic Super Admin form answers (draft). */
+  @IsOptional()
+  @IsObject()
+  customFormAnswers?: Record<string, string | string[] | number | boolean | null>;
 }

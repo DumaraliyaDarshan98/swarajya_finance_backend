@@ -2,14 +2,25 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
 
+/**
+ * Versioned billing rates. Each row is a price sheet that applies from
+ * `effectiveFrom` until the day before the next newer version.
+ * Historical rows are never overwritten when a future price is scheduled.
+ */
 @Entity('billing_rate_configs')
 export class BillingRateConfig {
   @PrimaryGeneratedColumn('uuid')
   id: string;
+
+  /** First calendar day this price sheet applies (inclusive). */
+  @Index()
+  @Column({ name: 'effective_from', type: 'date' })
+  effectiveFrom: string;
 
   /** Charge per successfully OCR'd document */
   @Column({
@@ -99,6 +110,9 @@ export class BillingRateConfig {
 
   @Column({ name: 'updated_by', type: 'varchar', length: 36, nullable: true })
   updatedBy: string | null;
+
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  notes: string | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

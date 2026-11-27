@@ -1,7 +1,9 @@
 import {
   BadRequestException,
   ForbiddenException,
+  forwardRef,
   HttpStatus,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -17,6 +19,7 @@ import { AssignFieldAgentDto } from '../dto/assign-field-agent.dto';
 import { SaveVisitFieldAgentSubmissionDto } from '../dto/save-visit-field-agent-submission.dto';
 import { UpdateAgentTrackingDto } from '../dto/update-agent-tracking.dto';
 import { AdminReviewNoteDto, RejectPhysicalVerificationDto } from '../dto/admin-review.dto';
+import { SubmitCustomFormAnswersDto } from '../dto/physical-form-template.dto';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { Role } from '../../../common/enums/role.enum';
 import { User } from '../../user/entities/user.entity';
@@ -27,7 +30,18 @@ import {
   buildVisitsFromParent,
   rollupParentStatus,
 } from '../helpers/visit-workflow.helper';
-import { PHYSICAL_UPLOAD_DIR } from './physical-verification.service';
+import {
+  scoreFormAnswers,
+  validateRequiredAnswers,
+} from '../helpers/physical-form-score.helper';
+import {
+  PHYSICAL_FORM_AUTO_APPROVE_THRESHOLD,
+  type PhysicalFormAnswers,
+} from '../interfaces/physical-form-template.interface';
+import { PHYSICAL_UPLOAD_DIR, PhysicalVerificationService } from './physical-verification.service';
+import { PhysicalFormTemplateService } from './physical-form-template.service';
+import { FieldAgentWalletService } from '../../field-agent-wallet/services/field-agent-wallet.service';
+import { routeDistanceKm } from '../../field-agent-wallet/helpers/distance.helper';
 
 type AuthedUser = { role: Role; clientId?: string; sub?: string };
 type UploadedFileLike = { buffer: Buffer; mimetype: string; originalname: string; size: number };
@@ -48,6 +62,10 @@ export class PhysicalVerificationVisitService {
     private userRepo: Repository<User>,
     @InjectRepository(FieldAssistant)
     private fieldAssistantRepo: Repository<FieldAssistant>,
+    private formTemplateService: PhysicalFormTemplateService,
+    @Inject(forwardRef(() => PhysicalVerificationService))
+    private physicalVerificationService: PhysicalVerificationService,
+    private fieldAgentWalletService: FieldAgentWalletService,
   ) {}
 
   async createVisitsForParent(
@@ -365,6 +383,9 @@ export class PhysicalVerificationVisitService {
           : null,
       savedAt: new Date().toISOString(),
     };
+    if (dto.customFormAnswers !== undefined) {
+      visit.customFormAnswers = dto.customFormAnswers;
+    }
     visit.status =
       user.role === Role.SUPER_ADMIN && preserveStatus === 'AGENT_SUBMITTED'
         ? 'AGENT_SUBMITTED'
@@ -394,6 +415,7 @@ export class PhysicalVerificationVisitService {
   async submitVisitSubmission(
     visitId: string,
     user: AuthedUser,
+    dto?: SubmitCustomFormAnswersDto,
   ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
     if (user.role !== Role.FIELD_AGENT) {
       throw new ForbiddenException('Only field agents can submit verification details');
@@ -402,21 +424,107 @@ export class PhysicalVerificationVisitService {
     const visit = await this.findVisitOwned(visitId, user);
     await this.ensureParentNotCompleted(visit.physicalVerificationId);
     this.assertVisitEditable(visit);
+
+    const parent = await this.parentRepo.findOne({
+      where: { id: visit.physicalVerificationId },
+    });
+    if (!parent) throw new NotFoundException('Parent case not found');
+
+    // Ensure submission shell exists (trip tracking may already be present).
     if (!visit.fieldAgentSubmission) {
-      throw new BadRequestException('Please save verification details before submitting');
+      visit.fieldAgentSubmission = {
+        agentLocation: null,
+        agentTracking: null,
+        residential: null,
+        office: null,
+      };
     }
+
+    const answers = (dto?.answers ?? visit.customFormAnswers ?? {}) as PhysicalFormAnswers;
+    const template = await this.formTemplateService.findActiveForCase(
+      parent.physicalVerificationType,
+      parent.verificationSubCategory || parent.fiType,
+    );
+
+    let matchPercent: number | null = null;
+    let autoApproved = false;
+
+    if (!template) {
+      throw new BadRequestException(
+        'No active customer form is configured for this verification type and sub category. Contact Super Admin.',
+      );
+    }
+
+    const requiredErrors = validateRequiredAnswers(template.sections, answers);
+    if (requiredErrors.length) {
+      throw new BadRequestException(requiredErrors.join('; '));
+    }
+    const scored = scoreFormAnswers(template.sections, answers);
+    matchPercent = scored.percent;
+    const threshold = Number(template.autoApproveThreshold ?? PHYSICAL_FORM_AUTO_APPROVE_THRESHOLD);
+    autoApproved = scored.total > 0 && scored.percent >= threshold;
+
+    visit.formTemplateId = template.id;
+    visit.customFormAnswers = answers;
+    visit.formMatchPercent = matchPercent;
+    visit.formAutoApproved = autoApproved;
+
+    await this.addLog(
+      parent.id,
+      visit.id,
+      'AGENT_SUBMITTED',
+      autoApproved
+        ? `Custom form scored ${scored.percent}% (≥ ${threshold}%) — auto-approved`
+        : `Custom form scored ${scored.percent}% (< ${threshold}%) — sent for review`,
+      user.sub,
+      {
+        matched: scored.matched,
+        total: scored.total,
+        percent: scored.percent,
+        threshold,
+        autoApproved,
+        details: scored.details,
+      },
+    );
 
     visit.fieldAgentSubmission = {
       ...visit.fieldAgentSubmission,
       submittedAt: new Date().toISOString(),
     };
-    visit.status = 'AGENT_SUBMITTED';
+    visit.status = autoApproved ? 'APPROVED' : 'AGENT_SUBMITTED';
+    if (autoApproved) {
+      visit.adminReviewNote = `Auto-approved by form match ${matchPercent}%`;
+      visit.rejectionReason = null;
+    }
+
     const saved = await this.visitRepo.save(visit);
     await this.syncParentFromVisits(visit.physicalVerificationId);
 
+    if (autoApproved) {
+      try {
+        await this.fieldAgentWalletService.creditForVisitApproval(parent, saved);
+      } catch {
+        // Wallet credit failure should not block submission.
+      }
+      try {
+        const visits = await this.getVisitsForParentId(visit.physicalVerificationId);
+        if (allVisitsApproved(visits)) {
+          await this.physicalVerificationService.systemComplete(
+            visit.physicalVerificationId,
+            user.sub,
+            `Auto-generated report after form match ${matchPercent}% on all visits`,
+          );
+        }
+      } catch {
+        // Leave as APPROVED for manual complete if auto-complete fails.
+      }
+    }
+
     return {
       code: HttpStatus.OK,
-      message: 'Verification details submitted successfully',
+      message: autoApproved
+        ? `Submitted and auto-approved (${matchPercent}% match)`
+        : 'Verification details submitted for review',
       data: saved,
     };
   }
@@ -443,24 +551,38 @@ export class PhysicalVerificationVisitService {
       office: null,
     };
 
+    const prevHistory = existing.agentTracking?.routeHistory ?? [];
+    const incomingHistory = Array.isArray(dto.routeHistory)
+      ? dto.routeHistory.map((p) => ({
+          latitude: String(p.latitude),
+          longitude: String(p.longitude),
+          capturedAt: p.capturedAt,
+        }))
+      : null;
+    const mergedHistory = (incomingHistory?.length ? incomingHistory : [...prevHistory, point]).slice(
+      -200,
+    );
+    const isDriving = dto.isDriving ?? existing.agentTracking?.isDriving ?? false;
+    const distanceKm =
+      dto.distanceKm != null && Number.isFinite(Number(dto.distanceKm))
+        ? Math.round(Number(dto.distanceKm) * 100) / 100
+        : !isDriving
+          ? routeDistanceKm(mergedHistory)
+          : existing.agentTracking?.distanceKm;
+
     visit.fieldAgentSubmission = {
       ...existing,
       agentLocation: point,
       agentTracking: {
-        isDriving: dto.isDriving ?? existing.agentTracking?.isDriving ?? false,
+        isDriving,
         destination:
           dto.destination ??
           existing.agentTracking?.destination ??
           (visit.addressType === 'RESIDENTIAL' ? 'residential' : 'office'),
         startedAt: existing.agentTracking?.startedAt,
-        stoppedAt:
-          dto.isDriving === false
-            ? new Date().toISOString()
-            : existing.agentTracking?.stoppedAt,
-        routeHistory:
-          dto.isDriving === false
-            ? (existing.agentTracking?.routeHistory ?? [])
-            : [...(existing.agentTracking?.routeHistory ?? []), point].slice(-100),
+        stoppedAt: !isDriving ? new Date().toISOString() : existing.agentTracking?.stoppedAt,
+        routeHistory: mergedHistory,
+        distanceKm: distanceKm != null ? Number(distanceKm) : undefined,
       },
     };
 
@@ -537,13 +659,40 @@ export class PhysicalVerificationVisitService {
 
     const visit = await this.findVisitOwned(visitId, user);
     await this.ensureParentNotCompleted(visit.physicalVerificationId);
-    if (!visit.fieldAgentSubmission?.agentTracking?.isDriving) {
-      throw new BadRequestException('No active trip to end');
+    const tracking = visit.fieldAgentSubmission?.agentTracking;
+
+    // Idempotent: trip already ended (double-click / retry) — return success.
+    if (tracking && tracking.isDriving === false && tracking.stoppedAt) {
+      return {
+        code: HttpStatus.OK,
+        message: 'Trip already ended',
+        data: visit,
+      };
+    }
+
+    if (!tracking?.isDriving) {
+      throw new BadRequestException('No active trip to end. Start the trip first.');
     }
 
     const capturedAt = dto.capturedAt ?? new Date().toISOString();
     const point = { latitude: String(dto.latitude), longitude: String(dto.longitude), capturedAt };
-    const existing = visit.fieldAgentSubmission;
+    const existing = visit.fieldAgentSubmission!;
+    const serverHistory = existing.agentTracking?.routeHistory ?? [];
+    const clientHistory = Array.isArray(dto.routeHistory)
+      ? dto.routeHistory.map((p) => ({
+          latitude: String(p.latitude),
+          longitude: String(p.longitude),
+          capturedAt: p.capturedAt,
+        }))
+      : [];
+    // Prefer richer client trail when mid-trip pings were sparse/missed.
+    const baseHistory =
+      clientHistory.length > serverHistory.length ? clientHistory : serverHistory;
+    const routeHistory = [...baseHistory, point].slice(-200);
+    const distanceKm =
+      dto.distanceKm != null && Number.isFinite(Number(dto.distanceKm)) && Number(dto.distanceKm) > 0
+        ? Math.round(Number(dto.distanceKm) * 100) / 100
+        : routeDistanceKm(routeHistory);
 
     visit.fieldAgentSubmission = {
       ...existing,
@@ -552,7 +701,8 @@ export class PhysicalVerificationVisitService {
         ...existing.agentTracking!,
         isDriving: false,
         stoppedAt: capturedAt,
-        routeHistory: [...(existing.agentTracking?.routeHistory ?? []), point].slice(-100),
+        routeHistory,
+        distanceKm,
       },
     };
 
@@ -564,8 +714,9 @@ export class PhysicalVerificationVisitService {
       visit.physicalVerificationId,
       saved.id,
       'TRIP_ENDED',
-      `${performerName ?? 'Field agent'} ended trip and opened verification form`,
+      `${performerName ?? 'Field agent'} ended trip (${distanceKm} km) and opened verification form`,
       user.sub,
+      { distanceKm, routePoints: routeHistory.length },
     );
 
     return {
@@ -644,6 +795,11 @@ export class PhysicalVerificationVisitService {
     visit.rejectionReason = null;
     const saved = await this.visitRepo.save(visit);
     await this.syncParentFromVisits(visit.physicalVerificationId);
+    try {
+      await this.fieldAgentWalletService.creditForVisitApproval(parent, saved);
+    } catch {
+      // Wallet credit failure should not block approval.
+    }
     return { code: HttpStatus.OK, message: 'Visit approved successfully', data: saved };
   }
 

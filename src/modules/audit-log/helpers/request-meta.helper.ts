@@ -56,8 +56,7 @@ export function inferModuleFromPath(path: string | null): string {
     'field-agent-attendance': 'FIELD_AGENT',
     trainings: 'TRAINING',
     'admin': 'ADMIN',
-    'subscription-plans': 'SUBSCRIPTION',
-    'report-customizations': 'REPORT_CUSTOMIZATION',
+    billing: 'BILLING',
     'super-admin-settings': 'SETTINGS',
     exotel: 'TELEPHONY',
     geo: 'GEO',
@@ -67,7 +66,6 @@ export function inferModuleFromPath(path: string | null): string {
   if (segment.startsWith('admin')) {
     const next = clean.split('/')[1];
     if (next === 'trainings') return 'TRAINING';
-    if (next === 'subscription-plans') return 'SUBSCRIPTION';
     if (next === 'rcu-triggers') return 'RCU_TRIGGERS';
     if (next === 'forensic-checks') return 'FORENSIC_CHECKS';
     if (next === 'portal-list') return 'PORTAL_LIST';

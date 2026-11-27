@@ -36,34 +36,7 @@ export class DashboardAnalyticsService {
       throw new ForbiddenException('Platform analytics require platform access');
     }
 
-    const clients = await this.clientRepo.find({
-      relations: ['subscriptionPlan'],
-    });
-
-    const planMap = new Map<
-      string,
-      { planId: string; title: string; amount: number; clientCount: number; revenue: number }
-    >();
-    let mrr = 0;
-    let subscribed = 0;
-    for (const c of clients) {
-      const plan = c.subscriptionPlan;
-      if (!plan?.id) continue;
-      subscribed += 1;
-      const amount = Number(plan.amount ?? 0);
-      mrr += amount;
-      const key = plan.id;
-      const row = planMap.get(key) || {
-        planId: plan.id,
-        title: plan.title || 'Plan',
-        amount,
-        clientCount: 0,
-        revenue: 0,
-      };
-      row.clientCount += 1;
-      row.revenue += amount;
-      planMap.set(key, row);
-    }
+    const clients = await this.clientRepo.find();
 
     const clientsTrend = this.monthTrend(
       clients.map((c) => c.createdAt).filter(Boolean) as Date[],
@@ -100,14 +73,7 @@ export class DashboardAnalyticsService {
       code: HttpStatus.OK,
       message: 'Platform analytics fetched',
       data: {
-        revenue: {
-          mrr: Math.round(mrr * 100) / 100,
-          currency: 'INR',
-          subscribedClients: subscribed,
-          unsubscribedClients: Math.max(0, clients.length - subscribed),
-          totalClients: clients.length,
-          byPlan: Array.from(planMap.values()).sort((a, b) => b.revenue - a.revenue),
-        },
+        totalClients: clients.length,
         clientsTrend,
         verificationMix,
         performance,
@@ -137,12 +103,9 @@ export class DashboardAnalyticsService {
 
     const client = await this.clientRepo.findOne({
       where: { id: clientId },
-      relations: ['subscriptionPlan'],
     });
     if (!client) throw new ForbiddenException('Client not found');
 
-    const plan = client.subscriptionPlan;
-    const amount = Number(plan?.amount ?? 0);
     const maxUsers = client.setting?.maxUsers ?? null;
     const maxRoles = client.setting?.maxRoles ?? null;
 
@@ -192,17 +155,15 @@ export class DashboardAnalyticsService {
       code: HttpStatus.OK,
       message: 'Client analytics fetched',
       data: {
-        subscription: {
-          planId: plan?.id ?? null,
-          planTitle: plan?.title ?? 'No plan',
-          amount,
-          currency: 'INR',
-          features: {
-            digitalFlow: !!client.setting?.digitalFlow,
-            ocr: !!client.setting?.ocr,
-            physical: !!client.setting?.physical,
-            triangulation: !!client.setting?.triangulation,
-          },
+        features: {
+          digitalFlow: !!client.setting?.digitalFlow,
+          ocr: !!client.setting?.ocr,
+          physical: !!client.setting?.physical,
+          triangulation: !!client.setting?.triangulation,
+        },
+        setting: {
+          maxUsers,
+          maxRoles,
         },
         usage: {
           users: usersTotal,
@@ -226,7 +187,6 @@ export class DashboardAnalyticsService {
           successRate: done ? Math.round((reports / done) * 100) : 0,
           reports,
           failed,
-          planAmount: amount,
         },
       },
     };

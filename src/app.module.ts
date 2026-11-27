@@ -23,11 +23,9 @@ import { OcrVerificationModule } from './modules/ocr-verification/ocr-verificati
 import { PhysicalVerificationModule } from './modules/physical-verification/physical-verification.module';
 import { FieldAgentWalletModule } from './modules/field-agent-wallet/field-agent-wallet.module';
 import { TelephonyModule } from './modules/telephony/telephony.module';
-import { ReportCustomizationModule } from './modules/report-customization/report-customization.module';
 import { FieldAgentAttendanceModule } from './modules/field-agent-attendance/field-agent-attendance.module';
 import { GeoModule } from './modules/geo/geo.module';
 import { TrainingModule } from './modules/training/training.module';
-import { SubscriptionPlanModule } from './modules/subscription-plan/subscription-plan.module';
 import { BillingModule } from './modules/billing/billing.module';
 import { RcuTriggersModule } from './modules/rcu-triggers/rcu-triggers.module';
 import { ForensicChecksModule } from './modules/forensic-checks/forensic-checks.module';
@@ -83,11 +81,9 @@ import { HiringPositionsModule } from './modules/hiring-positions/hiring-positio
     PhysicalVerificationModule,
     FieldAgentWalletModule,
     TelephonyModule,
-    ReportCustomizationModule,
     FieldAgentAttendanceModule,
     GeoModule,
     TrainingModule,
-    SubscriptionPlanModule,
     BillingModule,
     RcuTriggersModule,
     ForensicChecksModule,

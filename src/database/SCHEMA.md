@@ -56,8 +56,17 @@ Audit trail for physical verification actions.
 ### `field_assistants` + child tables
 Field agent onboarding: addresses, banks, education, family, emergency contacts, identification, previous employment.
 
-### `field_agent_wallets` / `field_agent_wallet_transactions`
-Agent balance and per-visit earnings.
+### `field_agent_wallets` / `field_agent_wallet_transactions` / `field_agent_withdrawal_requests`
+Agent balance, per-visit earnings, and withdrawal requests.
+
+| Table | Key columns |
+|-------|-------------|
+| `field_agent_wallets` | `balance`, **`reserved_balance`** (pending withdrawals), `total_earned`, `total_withdrawn`, `completed_cases_count` |
+| `field_agent_wallet_transactions` | CREDITED visit earnings |
+| `field_agent_withdrawal_requests` | PENDING / APPROVED / REJECTED |
+
+Schema patch: `scripts/sql/fix-field-agent-wallet-schema.sql` · `npm run fix:wallet-schema`  
+Full DB guide: [docs/DATABASE.md](../../docs/DATABASE.md)
 
 ## Security & activity
 

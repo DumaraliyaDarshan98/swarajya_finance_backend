@@ -15,8 +15,8 @@ const ormDBconfig: MysqlConnectionOptions = {
   database: process.env.DB_NAME ?? 'swarajya_finance',
   connectorPackage: 'mysql2',
   namingStrategy: new SnakeNamingStrategy(),
-  // synchronize: process.env.DB_SYNCHRONIZE !== 'false',
-  synchronize: true,
+  // Keep in sync with Nest TypeORM config (src/config/database.config.ts).
+  synchronize: process.env.DB_SYNCHRONIZE === 'true',
   logging: process.env.DB_LOGGING === 'true',
 };
 

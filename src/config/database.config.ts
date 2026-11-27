@@ -11,8 +11,8 @@ export default registerAs('database', () => ({
   database: process.env.DB_NAME ?? 'swarajya_finance',
   connectorPackage: 'mysql2' as const,
   namingStrategy: new SnakeNamingStrategy(),
-  // Default OFF — enable explicitly with DB_SYNCHRONIZE=true (dev only).
-  // Prod sync was failing on orphan FKs (e.g. physical_verifications.client_id).
+  // Auto-reflect entity changes into DB when DB_SYNCHRONIZE=true.
+  // Local/dev: set true in .env. Production: set false and apply scripts/sql/*.sql.
   synchronize: process.env.DB_SYNCHRONIZE === 'true',
   logging: process.env.DB_LOGGING === 'true',
   entities: [join(__dirname, '../modules/**/entities/*.entity.{ts,js}')],

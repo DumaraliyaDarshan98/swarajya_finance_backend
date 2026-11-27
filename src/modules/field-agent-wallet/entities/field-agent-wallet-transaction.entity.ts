@@ -30,6 +30,22 @@ export class FieldAgentWalletTransaction {
   @Column({ type: 'decimal', precision: 12, scale: 2 })
   amount: number;
 
+  /** Flat case fee portion of this credit. */
+  @Column({ name: 'case_amount', type: 'decimal', precision: 12, scale: 2, default: 0 })
+  caseAmount: number;
+
+  /** Petrol reimbursement portion of this credit. */
+  @Column({ name: 'petrol_amount', type: 'decimal', precision: 12, scale: 2, default: 0 })
+  petrolAmount: number;
+
+  /** Trip distance used for petrol calculation. */
+  @Column({ name: 'distance_km', type: 'decimal', precision: 10, scale: 2, default: 0 })
+  distanceKm: number;
+
+  /** Snapshot of petrol rate/km at credit time. */
+  @Column({ name: 'petrol_rate_per_km', type: 'decimal', precision: 12, scale: 2, default: 0 })
+  petrolRatePerKm: number;
+
   @Column({ type: 'varchar', length: 20, default: 'CREDITED' })
   status: WalletTransactionStatus;
 

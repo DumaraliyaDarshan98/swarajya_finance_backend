@@ -33,6 +33,8 @@ export class ListPhysicalVerificationQueryDto {
     'REJECTED',
     'REPORT_GENERATED',
     'FAILED',
+    'ON_HOLD',
+    'CANCEL',
   ])
   status?: PhysicalVerificationStatus;
 

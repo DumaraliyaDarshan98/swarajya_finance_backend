@@ -15,6 +15,7 @@ import { FieldAssistantPreviousEmployment } from './entities/field-assistant-pre
 import { FieldAssistantIdSequence } from './entities/field-assistant-id-sequence.entity';
 import { UserModule } from '../user/user.module';
 import { MailModule } from '../mail/mail.module';
+import { FieldAgentWalletModule } from '../field-agent-wallet/field-agent-wallet.module';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { MailModule } from '../mail/mail.module';
     ]),
     UserModule,
     MailModule,
+    FieldAgentWalletModule,
   ],
   controllers: [FieldAssistanceController, FieldAssistancePublicController, FieldAgentPortalController],
   providers: [FieldAssistanceService],
