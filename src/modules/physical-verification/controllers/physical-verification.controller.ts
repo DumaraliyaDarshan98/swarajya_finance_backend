@@ -9,19 +9,13 @@ import {
   Post,
   Query,
   Request,
-  StreamableFile,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
-import { join } from 'path';
-import { createReadStream, existsSync, statSync } from 'fs';
-import {
-  PhysicalVerificationService,
-  PHYSICAL_UPLOAD_DIR,
-} from '../services/physical-verification.service';
+import { PhysicalVerificationService } from '../services/physical-verification.service';
 import { PhysicalVerificationVisitService } from '../services/physical-verification-visit.service';
 import { TelephonyService } from '../../telephony/telephony.service';
 import {
@@ -211,27 +205,8 @@ export class PhysicalVerificationController {
     return this.visitService.rejectVisit(visitId, dto, req.user);
   }
 
-  @Get('files/view/:filename')
-  viewFile(@Param('filename') filename: string): StreamableFile {
-    if (!filename || filename.includes('..')) {
-      throw new BadRequestException('Invalid filename');
-    }
-    const filePath = join(PHYSICAL_UPLOAD_DIR, filename);
-    if (!existsSync(filePath) || !statSync(filePath).isFile()) {
-      throw new BadRequestException('File not found');
-    }
-    const ext = filename.split('.').pop()?.toLowerCase();
-    const mime: Record<string, string> = {
-      pdf: 'application/pdf',
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      png: 'image/png',
-      webp: 'image/webp',
-    };
-    return new StreamableFile(createReadStream(filePath), {
-      type: mime[ext ?? ''] ?? 'application/octet-stream',
-    });
-  }
+  // File viewing is public (unguessable UUID filenames) via PhysicalVerificationFilesController
+  // so Angular <img src> on :4200 can load backend files on :3200 without JWT.
 
   @Post()
   @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)

@@ -8,6 +8,7 @@ import { PhysicalVerificationService } from './services/physical-verification.se
 import { PhysicalVerificationVisitService } from './services/physical-verification-visit.service';
 import { PhysicalFormTemplateService } from './services/physical-form-template.service';
 import { PhysicalVerificationController } from './controllers/physical-verification.controller';
+import { PhysicalVerificationFilesController } from './controllers/physical-verification-files.controller';
 import { PhysicalFormTemplateController } from './controllers/physical-form-template.controller';
 import { User } from '../user/entities/user.entity';
 import { FieldAssistant } from '../field-assistance/entities/field-assistant.entity';
@@ -27,7 +28,11 @@ import { TelephonyModule } from '../telephony/telephony.module';
     FieldAgentWalletModule,
     TelephonyModule,
   ],
-  controllers: [PhysicalVerificationController, PhysicalFormTemplateController],
+  controllers: [
+    PhysicalVerificationFilesController,
+    PhysicalVerificationController,
+    PhysicalFormTemplateController,
+  ],
   providers: [
     PhysicalVerificationService,
     PhysicalVerificationVisitService,

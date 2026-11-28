@@ -7,7 +7,8 @@ export type PhysicalFormFieldType =
   | 'tel'
   | 'select'
   | 'radio'
-  | 'checkbox';
+  | 'checkbox'
+  | 'file';
 
 export interface PhysicalFormFieldOption {
   label: string;
@@ -48,4 +49,5 @@ export const PHYSICAL_FORM_FIELD_TYPES: PhysicalFormFieldType[] = [
   'select',
   'radio',
   'checkbox',
+  'file',
 ];

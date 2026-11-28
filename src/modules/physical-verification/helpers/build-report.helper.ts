@@ -42,28 +42,60 @@ function addressParts(block?: PhysicalAddressBlock | null): {
   };
 }
 
+function looksLikeUploadedFileUrl(value: unknown): boolean {
+  const text = String(value ?? '').trim();
+  if (!text) return false;
+  return (
+    /\/physical-verifications\/files\/view\//i.test(text) ||
+    /^https?:\/\//i.test(text)
+  );
+}
+
 function collectPhotos(
   visit: PhysicalVerificationVisit,
-): { label: string; url: string }[] {
+  template?: PhysicalFormTemplate | null,
+): { label: string; url: string; mapLink?: string }[] {
   const submission = visit.fieldAgentSubmission;
+  const entries: { label: string; url: string; mapLink?: string }[] = [];
+  const push = (label: string, url?: string | null, mapLink?: string | null) => {
+    const u = url?.trim();
+    if (u) entries.push({ label, url: u, mapLink: mapLink?.trim() || undefined });
+  };
+
+  for (const img of submission?.locationCapture?.images ?? []) {
+    push(img.label || 'Location image', img.url, img.mapLink);
+  }
+
+  const fieldMeta = new Map<string, { label: string; type: string }>();
+  for (const section of template?.sections ?? []) {
+    for (const field of section.fields ?? []) {
+      fieldMeta.set(field.id, {
+        label: field.label?.trim() || field.id,
+        type: field.type,
+      });
+    }
+  }
+  const answers = visit.customFormAnswers ?? {};
+  for (const [fieldId, raw] of Object.entries(answers)) {
+    const meta = fieldMeta.get(fieldId);
+    if (meta?.type === 'file' || looksLikeUploadedFileUrl(raw)) {
+      push(meta?.label || 'Uploaded file', String(raw ?? ''));
+    }
+  }
+
   const photos =
     visit.addressType === 'RESIDENTIAL'
       ? submission?.residential?.photos
       : submission?.office?.photos;
-  if (!photos) return [];
-
-  const entries: { label: string; url: string }[] = [];
-  const push = (label: string, url?: string | null) => {
-    const u = url?.trim();
-    if (u) entries.push({ label, url: u });
-  };
-  push('Location selfie', photos.locationSelfie);
-  push('Name plate selfie', photos.namePlateSelfie);
-  push('Front view', photos.frontView);
-  push('Left side view', photos.leftSideView);
-  push('Right side view', photos.rightSideView);
-  push('Selfie with owner', photos.selfieWithOwner);
-  push('Visiting card', photos.visitingCard);
+  if (photos) {
+    push('Location selfie', photos.locationSelfie);
+    push('Name plate selfie', photos.namePlateSelfie);
+    push('Front view', photos.frontView);
+    push('Left side view', photos.leftSideView);
+    push('Right side view', photos.rightSideView);
+    push('Selfie with owner', photos.selfieWithOwner);
+    push('Visiting card', photos.visitingCard);
+  }
   return entries;
 }
 
@@ -72,23 +104,29 @@ function buildAnswers(
   template?: PhysicalFormTemplate | null,
 ): PhysicalReportVisitAnswer[] {
   const answers = visit.customFormAnswers ?? {};
-  const fieldMeta = new Map<string, { label: string; sectionTitle: string }>();
+  const fieldMeta = new Map<
+    string,
+    { label: string; sectionTitle: string; type: string }
+  >();
   for (const section of template?.sections ?? []) {
     for (const field of section.fields ?? []) {
       fieldMeta.set(field.id, {
         label: field.label?.trim() || field.id,
         sectionTitle: section.title?.trim() || '',
+        type: field.type,
       });
     }
   }
 
   return Object.entries(answers).map(([fieldId, raw]) => {
     const meta = fieldMeta.get(fieldId);
+    const isFile = meta?.type === 'file' || looksLikeUploadedFileUrl(raw);
     return {
       fieldId,
       label: meta?.label || fieldId,
       value: formatAnswerValue(raw),
       sectionTitle: meta?.sectionTitle || undefined,
+      isFile,
     };
   });
 }
@@ -121,7 +159,8 @@ function buildVisitSummaries(
       submittedAt: submission?.submittedAt || submission?.savedAt || null,
       latitude: geo?.latitude || agentLoc?.latitude || null,
       longitude: geo?.longitude || agentLoc?.longitude || null,
-      photos: collectPhotos(visit),
+      mapUrl: submission?.locationCapture?.mapUrl || null,
+      photos: collectPhotos(visit, template),
     };
   });
 }

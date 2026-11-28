@@ -57,6 +57,8 @@ export interface PhysicalReportVisitAnswer {
   label: string;
   value: string;
   sectionTitle?: string;
+  /** True when answer stores an uploaded file URL. */
+  isFile?: boolean;
 }
 
 export interface PhysicalReportVisitSummary {
@@ -73,7 +75,8 @@ export interface PhysicalReportVisitSummary {
   submittedAt?: string | null;
   latitude?: string | null;
   longitude?: string | null;
-  photos: { label: string; url: string }[];
+  mapUrl?: string | null;
+  photos: { label: string; url: string; mapLink?: string }[];
 }
 
 export interface PhysicalReportPayload {

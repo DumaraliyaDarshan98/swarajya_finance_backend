@@ -42,6 +42,7 @@ import { PHYSICAL_UPLOAD_DIR, PhysicalVerificationService } from './physical-ver
 import { PhysicalFormTemplateService } from './physical-form-template.service';
 import { FieldAgentWalletService } from '../../field-agent-wallet/services/field-agent-wallet.service';
 import { routeDistanceKm } from '../../field-agent-wallet/helpers/distance.helper';
+import { captureLocationMedia } from '../helpers/location-capture.helper';
 
 type AuthedUser = { role: Role; clientId?: string; sub?: string };
 type UploadedFileLike = { buffer: Buffer; mimetype: string; originalname: string; size: number };
@@ -491,6 +492,27 @@ export class PhysicalVerificationVisitService {
       ...visit.fieldAgentSubmission,
       submittedAt: new Date().toISOString(),
     };
+
+    // If trip-end capture was missed, capture location images on submit.
+    if (!visit.fieldAgentSubmission.locationCapture?.images?.length) {
+      const loc =
+        visit.fieldAgentSubmission.agentLocation ??
+        visit.fieldAgentSubmission.agentTracking?.routeHistory?.slice(-1)?.[0];
+      if (loc?.latitude && loc?.longitude) {
+        try {
+          const capture = await captureLocationMedia(loc.latitude, loc.longitude, visit.id);
+          if (capture) {
+            visit.fieldAgentSubmission = {
+              ...visit.fieldAgentSubmission,
+              locationCapture: capture,
+            };
+          }
+        } catch {
+          // ignore capture failures on submit
+        }
+      }
+    }
+
     visit.status = autoApproved ? 'APPROVED' : 'AGENT_SUBMITTED';
     if (autoApproved) {
       visit.adminReviewNote = `Auto-approved by form match ${matchPercent}%`;
@@ -706,17 +728,38 @@ export class PhysicalVerificationVisitService {
       },
     };
 
+    // Auto-capture map URL + surrounding location images (5–10).
+    try {
+      const capture = await captureLocationMedia(point.latitude, point.longitude, visit.id);
+      if (capture) {
+        visit.fieldAgentSubmission = {
+          ...visit.fieldAgentSubmission,
+          locationCapture: capture,
+        };
+      }
+    } catch {
+      // Location image capture should not block ending the trip.
+    }
+
     const saved = await this.visitRepo.save(visit);
     await this.syncParentFromVisits(visit.physicalVerificationId);
 
     const performerName = await this.resolvePerformerName(user.sub);
+    const captureCount = saved.fieldAgentSubmission?.locationCapture?.images?.length ?? 0;
     await this.addLog(
       visit.physicalVerificationId,
       saved.id,
       'TRIP_ENDED',
-      `${performerName ?? 'Field agent'} ended trip (${distanceKm} km) and opened verification form`,
+      `${performerName ?? 'Field agent'} ended trip (${distanceKm} km)${
+        captureCount ? ` · ${captureCount} location images captured` : ''
+      } and opened verification form`,
       user.sub,
-      { distanceKm, routePoints: routeHistory.length },
+      {
+        distanceKm,
+        routePoints: routeHistory.length,
+        locationImages: captureCount,
+        mapUrl: saved.fieldAgentSubmission?.locationCapture?.mapUrl,
+      },
     );
 
     return {
