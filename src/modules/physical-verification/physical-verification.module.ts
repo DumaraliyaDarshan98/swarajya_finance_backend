@@ -12,8 +12,12 @@ import { PhysicalVerificationFilesController } from './controllers/physical-veri
 import { PhysicalFormTemplateController } from './controllers/physical-form-template.controller';
 import { User } from '../user/entities/user.entity';
 import { FieldAssistant } from '../field-assistance/entities/field-assistant.entity';
+import { FieldAgentAttendance } from '../field-agent-attendance/entities/field-agent-attendance.entity';
 import { FieldAgentWalletModule } from '../field-agent-wallet/field-agent-wallet.module';
 import { TelephonyModule } from '../telephony/telephony.module';
+import { VerificationModule } from '../verification/verification.module';
+import { GeoModule } from '../geo/geo.module';
+import { PhysicalVerificationAutoAssignService } from './services/physical-verification-auto-assign.service';
 
 @Module({
   imports: [
@@ -24,9 +28,12 @@ import { TelephonyModule } from '../telephony/telephony.module';
       PhysicalFormTemplate,
       User,
       FieldAssistant,
+      FieldAgentAttendance,
     ]),
     FieldAgentWalletModule,
     TelephonyModule,
+    VerificationModule,
+    GeoModule,
   ],
   controllers: [
     PhysicalVerificationFilesController,
@@ -37,11 +44,13 @@ import { TelephonyModule } from '../telephony/telephony.module';
     PhysicalVerificationService,
     PhysicalVerificationVisitService,
     PhysicalFormTemplateService,
+    PhysicalVerificationAutoAssignService,
   ],
   exports: [
     PhysicalVerificationService,
     PhysicalVerificationVisitService,
     PhysicalFormTemplateService,
+    PhysicalVerificationAutoAssignService,
   ],
 })
 export class PhysicalVerificationModule {}

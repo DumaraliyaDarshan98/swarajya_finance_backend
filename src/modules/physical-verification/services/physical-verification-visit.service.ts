@@ -291,7 +291,24 @@ export class PhysicalVerificationVisitService {
     if (user.role !== Role.SUPER_ADMIN) {
       throw new ForbiddenException('Only super admin can assign field agents');
     }
+    return this.assignVisitAgentInternal(visitId, dto, user, false);
+  }
 
+  /** System / client-submit auto-assign (nearby + load balance) — bypasses SA-only gate. */
+  async assignVisitAgentSystem(
+    visitId: string,
+    dto: AssignFieldAgentDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
+    return this.assignVisitAgentInternal(visitId, dto, user, true);
+  }
+
+  private async assignVisitAgentInternal(
+    visitId: string,
+    dto: AssignFieldAgentDto,
+    user: AuthedUser,
+    systemAssign: boolean,
+  ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
     const visit = await this.visitRepo.findOne({ where: { id: visitId } });
     if (!visit) throw new NotFoundException('Visit not found');
 
@@ -326,20 +343,31 @@ export class PhysicalVerificationVisitService {
 
     const performerName = await this.resolvePerformerName(user.sub);
     const label = visit.addressType === 'RESIDENTIAL' ? 'Residential' : 'Office';
+    const actorLabel = systemAssign
+      ? `${performerName ?? 'System'} auto-assigned`
+      : `${performerName ?? 'Super admin'} assigned`;
     await this.addLog(
       visit.physicalVerificationId,
       saved.id,
       isReassign ? 'AGENT_REASSIGNED' : 'AGENT_ASSIGNED',
       isReassign
         ? `${performerName ?? 'Super admin'} reassigned ${label} visit from ${previousAgentName ?? 'previous agent'} to ${saved.assignedFieldAgentName}`
-        : `${performerName ?? 'Super admin'} assigned ${label} visit to ${saved.assignedFieldAgentName}`,
+        : `${actorLabel} ${label} visit to ${saved.assignedFieldAgentName}`,
       user.sub,
-      { addressType: saved.addressType, note: dto.note?.trim() || null },
+      {
+        addressType: saved.addressType,
+        note: dto.note?.trim() || null,
+        systemAssign,
+      },
     );
 
     return {
       code: HttpStatus.OK,
-      message: isReassign ? 'Visit agent reassigned successfully' : 'Visit agent assigned successfully',
+      message: isReassign
+        ? 'Visit agent reassigned successfully'
+        : systemAssign
+          ? 'Visit auto-assigned successfully'
+          : 'Visit agent assigned successfully',
       data: saved,
     };
   }

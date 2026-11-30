@@ -53,6 +53,43 @@ export class PhysicalVerificationController {
     private telephonyService: TelephonyService,
   ) {}
 
+  @Post('extract-preview')
+  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('VERIFICATION', 'ADD')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: MAX_SIZE },
+      fileFilter: (_req, file, cb) => {
+        if (!file.mimetype || !ALLOWED_MIMES.includes(file.mimetype)) {
+          return cb(new BadRequestException('Invalid file type') as any, false);
+        }
+        cb(null, true);
+      },
+    }),
+  )
+  extractPreview(
+    @UploadedFile() file: UploadedFileLike | undefined,
+    @Body('documentType') documentType: string | undefined,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.extractPreview(file as any, documentType, req.user);
+  }
+
+  @Post('create-from-extract')
+  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('VERIFICATION', 'ADD')
+  createFromExtract(
+    @Body()
+    body: UpsertPhysicalVerificationDto & { submitAndAssign?: boolean },
+    @Request() req: AuthedReq,
+  ) {
+    const { submitAndAssign, ...dto } = body;
+    return this.service.createFromExtract(dto, req.user, {
+      submitAndAssign: !!submitAndAssign,
+    });
+  }
+
   @Get()
   @RequirePermissions('VERIFICATION', 'VIEW', 'LIST')
   list(@Query() query: ListPhysicalVerificationQueryDto, @Request() req: AuthedReq) {
@@ -261,6 +298,13 @@ export class PhysicalVerificationController {
     @Request() req: AuthedReq,
   ) {
     return this.service.updateCaseStatus(id, dto, req.user);
+  }
+
+  @Post(':id/submit-and-assign')
+  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('VERIFICATION', 'EDIT', 'ADD')
+  submitAndAssign(@Param('id') id: string, @Request() req: AuthedReq) {
+    return this.service.submitAndAutoAssign(id, req.user);
   }
 
   @Post(':id/submit')

@@ -35,18 +35,23 @@ type UploadedFileLike = {
 @Injectable()
 export class OcrService {
   private readonly logger = new Logger(OcrService.name);
+  private readonly ocrBaseUrl = (
+    process.env.OCR_SERVICE_URL || 'https://ocr.swarajyarac.com' || 'http://localhost:3300'
+  ).replace(/\/$/, '');
+
   // private readonly ocrBaseUrl = (
-  //   process.env.OCR_SERVICE_URL || 'https://ocr.swarajyarac.com' || 'http://localhost:3300'
+  //   process.env.OCR_SERVICE_URL || 'https://ocr.swarajyarac.com'
   // ).replace(/\/$/, '');
 
-  private readonly ocrBaseUrl = (
-    process.env.OCR_SERVICE_URL || 'https://ocr.swarajyarac.com'
-  ).replace(/\/$/, '');
+  // private readonly ocrBaseUrl = (
+  //   process.env.OCR_SERVICE_URL || 'http://localhost:3300'
+  // ).replace(/\/$/, '');
 
   private readonly apiKey = String(process.env.OCR_SERVICE_API_KEY || '').trim();
 
   private readonly verifyEndpoint = `${this.ocrBaseUrl}/api/document/verify`;
   private readonly identifyEndpoint = `${this.ocrBaseUrl}/api/document/identify`;
+  private readonly extractPhysicalFormEndpoint = `${this.ocrBaseUrl}/api/document/extract-physical-form`;
   private readonly healthEndpoint = `${this.ocrBaseUrl}/health`;
 
   /** Avoid pinging /health on every identify+verify call (major OCR latency). */
@@ -298,6 +303,105 @@ export class OcrService {
       code: HttpStatus.OK,
       message: 'OCR extraction completed',
       data: (body ?? {}) as OcrExtractResponse,
+    };
+  }
+
+  /**
+   * Dedicated physical-verification form extraction.
+   * Calls /extract-physical-form (NOT /identify or /verify).
+   */
+  async extractPhysicalForm(
+    file: UploadedFileLike | undefined,
+  ): Promise<
+    APIResponseInterface<{
+      documentType: string;
+      confidence: number | null;
+      suggestedForm: Record<string, unknown>;
+      extractedData: Record<string, unknown>;
+      raw: Record<string, unknown>;
+    }>
+  > {
+    if (!file) throw new BadRequestException('file is required');
+    await this.assertHealthy();
+
+    const filename = file.originalname || 'document.pdf';
+    const mime = file.mimetype || 'application/octet-stream';
+    const size = file.buffer?.length ?? 0;
+
+    this.logger.log(
+      `[OCR:PHYSICAL] start file="${filename}" mime=${mime} size=${size} endpoint=${this.extractPhysicalFormEndpoint}`,
+    );
+
+    const form = new FormData();
+    const blob = new Blob([new Uint8Array(file.buffer)], { type: mime });
+    form.append('file', blob, filename);
+
+    let res: Response;
+    try {
+      res = await fetch(this.extractPhysicalFormEndpoint, {
+        method: 'POST',
+        body: form,
+        headers: this.authHeaders(),
+      });
+    } catch (err) {
+      this.logger.error(
+        `[OCR:PHYSICAL] FAILED to reach service endpoint=${this.extractPhysicalFormEndpoint} file="${filename}"`,
+        err instanceof Error ? err.stack : err,
+      );
+      throw new BadGatewayException(
+        `Failed to reach OCR physical extract service (${this.extractPhysicalFormEndpoint})`,
+      );
+    }
+
+    let body: any = null;
+    try {
+      body = await res.json();
+    } catch (_e) {
+      body = null;
+    }
+
+    if (!res.ok) {
+      const detail = this.extractErrorMessage(
+        body,
+        'OCR physical extract service returned error',
+      );
+      this.logger.error(
+        `[OCR:PHYSICAL] HTTP ${res.status} file="${filename}" detail="${detail}" body=${this.summarizeBody(body)}`,
+      );
+      throw new BadGatewayException(
+        `OCR /extract-physical-form HTTP ${res.status}: ${detail}`,
+      );
+    }
+
+    const documentType =
+      String(body?.documentType ?? 'Other').trim() || 'Other';
+    const confidenceRaw = Number(body?.confidence);
+    const confidence = Number.isFinite(confidenceRaw)
+      ? Math.min(1, Math.max(0, confidenceRaw))
+      : null;
+    const suggestedForm =
+      body?.suggestedForm && typeof body.suggestedForm === 'object'
+        ? (body.suggestedForm as Record<string, unknown>)
+        : {};
+    const extractedData =
+      body?.extractedData && typeof body.extractedData === 'object'
+        ? (body.extractedData as Record<string, unknown>)
+        : suggestedForm;
+
+    this.logger.log(
+      `[OCR:PHYSICAL] OK file="${filename}" documentType="${documentType}" confidence=${confidence ?? 'n/a'}`,
+    );
+
+    return {
+      code: HttpStatus.OK,
+      message: String(body?.message ?? 'Physical form extraction completed'),
+      data: {
+        documentType,
+        confidence,
+        suggestedForm,
+        extractedData,
+        raw: (body ?? {}) as Record<string, unknown>,
+      },
     };
   }
 }

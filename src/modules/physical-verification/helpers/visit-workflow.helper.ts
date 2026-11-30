@@ -7,24 +7,43 @@ import type {
 } from '../interfaces/physical-verification.interface';
 import type { PhysicalVisitAddressType } from '../interfaces/physical-verification-visit.interface';
 
+function addressHasContent(block?: PhysicalAddressBlock | null): boolean {
+  if (!block) return false;
+  return Boolean(
+    block.flatPlotNo?.trim() ||
+      block.buildingName?.trim() ||
+      block.address?.trim() ||
+      block.landmark?.trim() ||
+      block.city?.trim() ||
+      block.state?.trim() ||
+      block.pincode?.trim() ||
+      block.businessName?.trim(),
+  );
+}
+
 export function buildVisitsFromParent(
   record: PhysicalVerification,
 ): Array<{ addressType: PhysicalVisitAddressType; addressSnapshot: PhysicalAddressBlock }> {
   const applicant = record.applicant;
   const visits: Array<{ addressType: PhysicalVisitAddressType; addressSnapshot: PhysicalAddressBlock }> = [];
 
-  if (applicant?.hasResidentialAddress) {
+  const useResidential =
+    !!applicant?.hasResidentialAddress || addressHasContent(applicant?.residential);
+  const useOffice =
+    !!applicant?.hasOfficeAddress || addressHasContent(applicant?.office);
+
+  if (useResidential) {
     visits.push({
       addressType: 'RESIDENTIAL',
-      addressSnapshot: { ...applicant.residential },
+      addressSnapshot: { ...applicant!.residential },
     });
   }
-  if (applicant?.hasOfficeAddress) {
+  if (useOffice) {
     visits.push({
       addressType: 'OFFICE',
       addressSnapshot: {
-        ...applicant.office,
-        businessName: applicant.office?.businessName ?? '',
+        ...applicant!.office,
+        businessName: applicant?.office?.businessName ?? '',
       },
     });
   }

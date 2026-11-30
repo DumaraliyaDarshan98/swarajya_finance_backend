@@ -41,6 +41,9 @@ import { PhysicalVerificationVisit } from '../entities/physical-verification-vis
 import { TelephonyService } from '../../telephony/telephony.service';
 import { PhysicalFormTemplateService } from './physical-form-template.service';
 import { routeDistanceKm } from '../../field-agent-wallet/helpers/distance.helper';
+import { OcrService } from '../../verification/services/ocr.service';
+import { PhysicalVerificationAutoAssignService } from './physical-verification-auto-assign.service';
+import { mapOcrToPhysicalForm } from '../helpers/map-ocr-to-physical-form.helper';
 
 type AuthedUser = { role: Role; clientId?: string; sub?: string };
 
@@ -129,6 +132,8 @@ export class PhysicalVerificationService {
     private visitService: PhysicalVerificationVisitService,
     private telephonyService: TelephonyService,
     private formTemplateService: PhysicalFormTemplateService,
+    private ocrService: OcrService,
+    private autoAssignService: PhysicalVerificationAutoAssignService,
   ) {}
 
   private normalizeOptional(value?: string | null): string | null {
@@ -161,6 +166,31 @@ export class PhysicalVerificationService {
       current.secondaryMobile ??
       current.alternateNumber ??
       '';
+    const residential = normalizeAddress({
+      ...current.residential,
+      ...(dto.residential ?? {}),
+    });
+    const office = normalizeAddress({
+      ...current.office,
+      ...(dto.office ?? {}),
+    });
+    const residentialFilled = Boolean(
+      residential.flatPlotNo?.trim() ||
+        residential.buildingName?.trim() ||
+        residential.address?.trim() ||
+        residential.city?.trim() ||
+        residential.state?.trim() ||
+        residential.pincode?.trim(),
+    );
+    const officeFilled = Boolean(
+      office.flatPlotNo?.trim() ||
+        office.buildingName?.trim() ||
+        office.address?.trim() ||
+        office.businessName?.trim() ||
+        office.city?.trim() ||
+        office.state?.trim() ||
+        office.pincode?.trim(),
+    );
     return {
       ...current,
       ...dto,
@@ -171,14 +201,17 @@ export class PhysicalVerificationService {
       email: this.normalizeOptional(dto.email) ?? current.email ?? '',
       secondaryEmail:
         this.normalizeOptional(dto.secondaryEmail) ?? current.secondaryEmail ?? '',
-      residential: normalizeAddress({
-        ...current.residential,
-        ...(dto.residential ?? {}),
-      }),
-      office: normalizeAddress({
-        ...current.office,
-        ...(dto.office ?? {}),
-      }),
+      // Prefer explicit true; also enable when address fields were filled (OCR may send false).
+      hasResidentialAddress:
+        dto.hasResidentialAddress === true ||
+        (dto.hasResidentialAddress !== false && current.hasResidentialAddress) ||
+        residentialFilled,
+      hasOfficeAddress:
+        dto.hasOfficeAddress === true ||
+        (dto.hasOfficeAddress !== false && current.hasOfficeAddress) ||
+        officeFilled,
+      residential,
+      office,
     };
   }
 
@@ -1216,6 +1249,146 @@ export class PhysicalVerificationService {
       code: HttpStatus.OK,
       message: 'Physical verification deleted successfully',
       data: null,
+    };
+  }
+
+  /**
+   * Physical-form OCR extract → suggested form for client preview/edit.
+   * Uses dedicated /extract-physical-form (not identify/verify KYC OCR).
+   */
+  async extractPreview(
+    file: UploadedFileLike | undefined,
+    documentType: string | undefined,
+    _user: AuthedUser,
+  ): Promise<
+    APIResponseInterface<{
+      documentType: string;
+      confidence: number | null;
+      extractedData: Record<string, unknown>;
+      suggestedForm: ReturnType<typeof mapOcrToPhysicalForm>;
+      rawOcr: Record<string, unknown>;
+    }>
+  > {
+    if (!file?.buffer?.length) throw new BadRequestException('File is required');
+    if (file.size > MAX_FILE_SIZE) {
+      throw new BadRequestException('File exceeds maximum size of 10MB');
+    }
+    if (!file.mimetype || !ALLOWED_MIMES.includes(file.mimetype)) {
+      throw new BadRequestException('Invalid file type. Use PDF or image (jpg/png/webp).');
+    }
+
+    const extracted = await this.ocrService.extractPhysicalForm(file);
+    const payload = extracted.data;
+    const resolvedType =
+      documentType?.trim() ||
+      payload?.documentType?.trim() ||
+      'Other';
+
+    const suggestedForm = mapOcrToPhysicalForm(
+      {
+        ...(payload?.raw ?? {}),
+        suggestedForm: payload?.suggestedForm,
+        extractedData: payload?.extractedData,
+        documentType: resolvedType,
+      },
+      {
+        fileName: file.originalname,
+        documentType: resolvedType,
+      },
+    );
+
+    return {
+      code: HttpStatus.OK,
+      message: 'Document extracted. Review suggested form before saving.',
+      data: {
+        documentType: resolvedType,
+        confidence: payload?.confidence ?? null,
+        extractedData: (payload?.extractedData ?? {}) as Record<string, unknown>,
+        suggestedForm,
+        rawOcr: (payload?.raw ?? {}) as Record<string, unknown>,
+      },
+    };
+  }
+
+  /**
+   * Create draft from reviewed form, optionally submit + auto-assign nearby agents.
+   */
+  async createFromExtract(
+    dto: UpsertPhysicalVerificationDto,
+    user: AuthedUser,
+    options?: { submitAndAssign?: boolean },
+  ): Promise<
+    APIResponseInterface<{
+      record: PhysicalVerification;
+      assignment?: Awaited<
+        ReturnType<PhysicalVerificationAutoAssignService['autoAssignVisitsForParent']>
+      >;
+    }>
+  > {
+    const created = await this.create(dto, user);
+    const record = created.data;
+    if (!record) {
+      throw new BadRequestException('Failed to create physical verification from extract');
+    }
+    if (!options?.submitAndAssign) {
+      return {
+        code: HttpStatus.CREATED,
+        message: 'Draft created from extracted document. Review and submit when ready.',
+        data: { record },
+      };
+    }
+
+    await this.submit(record.id, user);
+    const parent = await this.repo.findOne({ where: { id: record.id } });
+    if (!parent) {
+      throw new NotFoundException('Physical verification not found after submit');
+    }
+    const assignment = await this.autoAssignService.autoAssignVisitsForParent(
+      parent,
+      user,
+    );
+    const refreshed = await this.getById(record.id, user);
+    return {
+      code: HttpStatus.OK,
+      message: assignment.assigned.length
+        ? `Case submitted and auto-assigned to ${assignment.assigned
+            .map((a) => a.agentName)
+            .join(', ')}`
+        : 'Case submitted. No available field agent for auto-assign — Super Admin can assign manually.',
+      data: {
+        record: refreshed.data ?? parent,
+        assignment,
+      },
+    };
+  }
+
+  async submitAndAutoAssign(
+    id: string,
+    user: AuthedUser,
+  ): Promise<
+    APIResponseInterface<{
+      record: PhysicalVerification;
+      assignment: Awaited<
+        ReturnType<PhysicalVerificationAutoAssignService['autoAssignVisitsForParent']>
+      >;
+    }>
+  > {
+    await this.submit(id, user);
+    const parent = await this.repo.findOne({ where: { id } });
+    if (!parent) {
+      throw new NotFoundException('Physical verification not found after submit');
+    }
+    const assignment = await this.autoAssignService.autoAssignVisitsForParent(
+      parent,
+      user,
+    );
+    const refreshed = await this.getById(id, user);
+    return {
+      code: HttpStatus.OK,
+      message: assignment.assigned.length
+        ? `Submitted and auto-assigned (${assignment.assigned.length} visit(s))`
+        : 'Submitted. Auto-assign found no available agents.',
+      data: { record: refreshed.data ?? parent, assignment },
     };
   }
 }
