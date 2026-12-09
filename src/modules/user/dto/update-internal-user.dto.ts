@@ -6,14 +6,22 @@ import {
   IsEnum,
   IsUUID,
   Matches,
+  IsBoolean,
 } from 'class-validator';
 import { Role } from '../../../common/enums/role.enum';
 
 export class UpdateInternalUserDto {
   @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(255)
+  @Matches(/^[A-Za-z ]+$/, {
+    message: 'Full name must contain only letters and spaces',
+  })
   fullName?: string;
 
   @IsOptional()

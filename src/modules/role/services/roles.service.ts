@@ -19,6 +19,9 @@ import { Role as RoleEnum } from '../../../common/enums/role.enum';
 
 type RequestUser = { role: string; clientId?: string };
 
+/** Synthetic row shown in platform role listing (not stored in DB). */
+export const DEFAULT_INTERNAL_ROLE_ID = '00000000-0000-4000-8000-000000000001';
+
 @Injectable()
 export class RolesService {
   constructor(
@@ -147,7 +150,42 @@ export class RolesService {
       throw new ForbiddenException('Access denied');
     }
 
-    const [list, total] = await qb.skip(skip).take(limit).getManyAndCount();
+    let [list, total] = await qb.skip(skip).take(limit).getManyAndCount();
+
+    if (isPlatformAdmin && !query.clientId && page === 1) {
+      const hasDefault = list.some((r) => r.id === DEFAULT_INTERNAL_ROLE_ID);
+      if (!hasDefault) {
+        const defaultRole = {
+          id: DEFAULT_INTERNAL_ROLE_ID,
+          name: 'Internal User (Default)',
+          description:
+            'Default access for platform internal users without a custom role',
+          isActive: true,
+          client: null,
+          rolePermissions: [
+            {
+              permission: Permission.VIEW,
+              module: { name: 'Dashboard', code: 'DASHBOARD' },
+            },
+            {
+              permission: Permission.LIST,
+              module: { name: 'Dashboard', code: 'DASHBOARD' },
+            },
+            {
+              permission: Permission.VIEW,
+              module: { name: 'Client Management', code: 'CLIENT_MANAGEMENT' },
+            },
+            {
+              permission: Permission.LIST,
+              module: { name: 'Client Management', code: 'CLIENT_MANAGEMENT' },
+            },
+          ],
+        } as Role;
+        list = [defaultRole, ...list];
+        total += 1;
+      }
+    }
+
     return {
       code: HttpStatus.OK,
       message: 'Roles fetched successfully',
@@ -256,6 +294,9 @@ export class RolesService {
     'FORENSIC_CHECKS',
     'DEPARTMENTS',
     'DESIGNATIONS',
+    'PHYSICAL_VERIFICATION_TYPE',
+    'PHYSICAL_VERIFICATION_SUB_CATEGORY',
+    'PHYSICAL_PRODUCT',
   ]);
   // AUDIT_LOG is available to both platform and client role UIs
 
@@ -384,22 +425,40 @@ export class RolesService {
         sortOrder: 13,
       },
       {
+        name: 'Physical Verification Types',
+        code: 'PHYSICAL_VERIFICATION_TYPE',
+        description: 'Physical case verification type master',
+        sortOrder: 14,
+      },
+      {
+        name: 'Physical Sub Categories',
+        code: 'PHYSICAL_VERIFICATION_SUB_CATEGORY',
+        description: 'Physical case sub category master',
+        sortOrder: 15,
+      },
+      {
+        name: 'Physical Products',
+        code: 'PHYSICAL_PRODUCT',
+        description: 'Physical case product master',
+        sortOrder: 16,
+      },
+      {
         name: 'Training',
         code: 'TRAINING',
         description: 'Training lessons and certificates',
-        sortOrder: 14,
+        sortOrder: 17,
       },
       {
         name: 'Billing',
         code: 'BILLING',
         description: 'Billing rates and usage',
-        sortOrder: 16,
+        sortOrder: 18,
       },
       {
         name: 'Audit Logs',
         code: 'AUDIT_LOG',
         description: 'View security and activity audit trails',
-        sortOrder: 17,
+        sortOrder: 19,
       },
     ];
     const existing = await this.moduleRepo.find({

@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Req, UseGuards } from '@nestjs/common';
+import { Controller, Post, Get, Body, Req, UseGuards } from '@nestjs/common';
 import { AuthService } from '../services/auth.service';
 import { CreateSuperAdminDto } from '../dto/create-super-admin.dto';
 import { LoginDto } from '../dto/login.dto';
@@ -36,5 +36,11 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   changePassword(@Req() req: { user: AuthedUser }, @Body() dto: ChangePasswordDto) {
     return this.service.changePassword(req.user.sub, dto);
+  }
+
+  @Get('session')
+  @UseGuards(JwtAuthGuard)
+  session(@Req() req: { user: AuthedUser }) {
+    return this.service.getSession(req.user.sub, req.user.role);
   }
 }

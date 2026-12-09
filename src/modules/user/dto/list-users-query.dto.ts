@@ -6,8 +6,9 @@ import {
   Max,
   IsEnum,
   IsUUID,
+  IsBoolean,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Type, Transform } from 'class-transformer';
 import { Role } from '../../../common/enums/role.enum';
 
 export class ListUsersQueryDto {
@@ -35,6 +36,12 @@ export class ListUsersQueryDto {
   @IsOptional()
   @IsUUID()
   customRoleId?: string;
+
+  /** Platform internal users with no custom role assigned (default Internal User). */
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  onlyDefaultInternalRole?: boolean;
 
   /** Super admin: list users belonging to a specific client organization. */
   @IsOptional()

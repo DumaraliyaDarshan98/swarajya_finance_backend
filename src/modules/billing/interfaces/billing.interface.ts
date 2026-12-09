@@ -7,7 +7,9 @@ export type BillingLineCategory =
   | 'PHYSICAL_VERIFICATION'
   | 'MONTHLY_SMS'
   | 'MONTHLY_EMAIL'
-  | 'MONTHLY_OTHER';
+  | 'MONTHLY_OTHER'
+  | 'MONTHLY_SERVER'
+  | 'TAX';
 
 export interface BillingRatesView {
   id: string | null;
@@ -63,6 +65,18 @@ export interface ClientBillSummary {
   usage: BillingUsageCounts;
 }
 
+export interface ClientPricingSnapshot {
+  monthlyServerCost: number;
+  monthlySmsCost: number;
+  petrolCostPerKm: number;
+  taxes: Array<{
+    taxId: string;
+    taxName: string;
+    ratePercent: number;
+    amount: number;
+  }>;
+}
+
 export interface ClientBillDetail {
   clientId: string;
   companyName: string;
@@ -72,6 +86,8 @@ export interface ClientBillDetail {
   periodTo: string;
   /** Rates used for the start of this billing period (display / audit). */
   rates: BillingRatesView;
+  /** Client-wise pricing used for physical + monthly + tax lines. */
+  clientPricing: ClientPricingSnapshot | null;
   usage: BillingUsageCounts;
   totalsByCategory: Record<string, number>;
   totalAmount: number;

@@ -140,6 +140,7 @@ export class ClientsService {
 
     const qb = this.clientRepo
       .createQueryBuilder('client')
+      .where('client.deleted_at IS NULL')
       .orderBy('client.createdAt', 'DESC');
 
     if (query.search?.trim()) {
@@ -181,7 +182,7 @@ export class ClientsService {
     const client = await this.clientRepo.findOne({
       where: { id },
     });
-    if (!client) {
+    if (!client || client.deletedAt) {
       throw new NotFoundException('Client not found');
     }
 
@@ -205,7 +206,7 @@ export class ClientsService {
     user: { role: string; clientId?: string },
   ): Promise<APIResponseInterface<Client>> {
     const client = await this.clientRepo.findOne({ where: { id } });
-    if (!client) {
+    if (!client || client.deletedAt) {
       throw new NotFoundException('Client not found');
     }
 
@@ -304,6 +305,35 @@ export class ClientsService {
     };
   }
 
+  async softDelete(
+    id: string,
+    user: { role: string },
+  ): Promise<APIResponseInterface<null>> {
+    if (user.role !== Role.SUPER_ADMIN) {
+      throw new ForbiddenException('Only super admin can delete clients');
+    }
+    const client = await this.clientRepo.findOne({ where: { id } });
+    if (!client || client.deletedAt) {
+      throw new NotFoundException('Client not found');
+    }
+
+    client.deletedAt = new Date();
+    await this.clientRepo.save(client);
+
+    await this.userRepo
+      .createQueryBuilder()
+      .update(User)
+      .set({ isActive: false })
+      .where('client_id = :clientId', { clientId: id })
+      .execute();
+
+    return {
+      code: HttpStatus.OK,
+      message: 'Client deleted successfully',
+      data: null,
+    };
+  }
+
   async registerClient(
     dto: RegisterClientDto,
   ): Promise<APIResponseInterface<any>> {
@@ -311,15 +341,26 @@ export class ClientsService {
       throw new BadRequestException('Passwords do not match');
     }
 
+    const normalizedEmail = dto.email.trim().toLowerCase();
+    const mobile = dto.mobileNumber.trim();
+
+    const existingByMobile = await this.clientRepo
+      .createQueryBuilder('client')
+      .where('client.phone = :mobile OR client.mobile_number = :mobile', { mobile })
+      .getOne();
+    if (existingByMobile) {
+      throw new ConflictException('Mobile number already registered');
+    }
+
     const existingUser = await this.userRepo.findOne({
-      where: { email: dto.email },
+      where: { email: normalizedEmail },
     });
     if (existingUser) {
       throw new ConflictException('Email already registered');
     }
 
     const existingClient = await this.clientRepo.findOne({
-      where: { email: dto.email },
+      where: { email: normalizedEmail },
     });
     if (existingClient) {
       throw new ConflictException('Email already registered');
@@ -328,16 +369,17 @@ export class ClientsService {
     const fullName = `${dto.firstName} ${dto.lastName}`;
     const client = await this.clientRepo.save({
       companyName: `${dto.firstName} ${dto.lastName}'s Company`,
-      email: dto.email,
+      email: normalizedEmail,
       contactPerson: fullName,
-      phone: dto.mobileNumber,
+      phone: mobile,
+      mobileNumber: mobile,
     });
 
     const hashedPassword = await bcrypt.hash(dto.password, 10);
 
     const user = await this.userRepo.save({
       fullName: fullName,
-      email: dto.email,
+      email: normalizedEmail,
       password: hashedPassword,
       role: Role.CLIENT_ADMIN,
       client: client,

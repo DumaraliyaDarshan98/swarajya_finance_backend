@@ -3,6 +3,7 @@ import {
   Post,
   Get,
   Patch,
+  Delete,
   Body,
   Param,
   Query,
@@ -66,5 +67,12 @@ export class ClientsController {
     @Request() req: any,
   ) {
     return this.service.update(id, dto, req.user);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPER_ADMIN)
+  remove(@Param('id') id: string, @Request() req: any) {
+    return this.service.softDelete(id, req.user);
   }
 }

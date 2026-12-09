@@ -45,6 +45,11 @@ export class PermissionsGuard implements CanActivate {
     );
 
     if (!ok) {
+      if (required.moduleCode === 'AUDIT_LOG') {
+        throw new ForbiddenException(
+          "You don't have permission to view Audit Logs.",
+        );
+      }
       throw new ForbiddenException(
         `Missing permission ${required.anyOf.join('|')} on ${required.moduleCode}`,
       );

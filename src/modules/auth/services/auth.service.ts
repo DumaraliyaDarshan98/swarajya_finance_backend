@@ -90,6 +90,19 @@ export class AuthService {
       });
     };
 
+    if (user?.isActive === false) {
+      failAudit('Account inactive', {
+        userId: user.id,
+        userEmail: user.email,
+        userName: user.fullName,
+        userRole: user.role,
+        clientId: user.client?.id,
+      });
+      throw new UnauthorizedException(
+        'Your account has been deactivated. Contact your administrator.',
+      );
+    }
+
     if (!user || !(await bcrypt.compare(dto.password, user.password))) {
       failAudit('Invalid email or password', {
         userId: user?.id,
@@ -193,14 +206,12 @@ export class AuthService {
 
   async forgotPassword(email: string): Promise<APIResponseInterface<any>> {
     try {
-      const user = await this.usersService.findByEmail(email);
+      const normalizedEmail = email.trim().toLowerCase();
+      const user = await this.usersService.findByEmail(normalizedEmail);
       if (!user) {
-        // Don't reveal if user exists or not for security
-        return {
-          code: HttpStatus.OK,
-          message: 'If the email exists, a password reset link has been sent',
-          data: null,
-        };
+        throw new BadRequestException(
+          'No account found with this email address',
+        );
       }
 
       user.resetToken = randomUUID();
@@ -214,7 +225,7 @@ export class AuthService {
 
       return {
         code: HttpStatus.OK,
-        message: 'If the email exists, a password reset link has been sent',
+        message: 'Password reset link has been sent to your email',
         data: null,
       };
     } catch (error) {
@@ -226,7 +237,10 @@ export class AuthService {
   }
 
   async resetPassword(dto: any): Promise<APIResponseInterface<any>> {
-    const user: any = await this.usersService.findByEmail(dto.email);
+    const normalizedEmail = String(dto.email || '')
+      .trim()
+      .toLowerCase();
+    const user: any = await this.usersService.findByEmail(normalizedEmail);
     if (!user || user.resetToken !== dto.token) {
       throw new BadRequestException('Invalid or expired reset token');
     }
@@ -272,6 +286,36 @@ export class AuthService {
       code: HttpStatus.OK,
       message: 'Password changed successfully',
       data: null,
+    };
+  }
+
+  async getSession(
+    userId: string,
+    role: string,
+  ): Promise<APIResponseInterface<Record<string, unknown>>> {
+    const user = await this.usersService.findById(userId);
+    if (!user || user.isActive === false) {
+      return {
+        code: HttpStatus.OK,
+        message: 'Session inactive',
+        data: { active: false },
+      };
+    }
+
+    const permissions = await this.permissionsService.getPermissionEntries(
+      userId,
+      String(user.role || role),
+    );
+    const { password, resetToken, resetTokenExpiry, ...safe } = user;
+
+    return {
+      code: HttpStatus.OK,
+      message: 'Session active',
+      data: {
+        active: true,
+        permissions,
+        user: safe,
+      },
     };
   }
 }

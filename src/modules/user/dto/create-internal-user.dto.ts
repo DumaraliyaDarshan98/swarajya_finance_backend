@@ -14,6 +14,9 @@ export class CreateInternalUserDto {
   @IsString()
   @MinLength(1)
   @MaxLength(255)
+  @Matches(/^[A-Za-z ]+$/, {
+    message: 'Full name must contain only letters and spaces',
+  })
   fullName: string;
 
   @IsEmail()

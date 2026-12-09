@@ -38,6 +38,7 @@ import { JobApplicationModule } from './modules/job-application/job-application.
 import { DepartmentsModule } from './modules/departments/departments.module';
 import { DesignationsModule } from './modules/designations/designations.module';
 import { HiringPositionsModule } from './modules/hiring-positions/hiring-positions.module';
+import { PhysicalMastersModule } from './modules/physical-masters/physical-masters.module';
 
 @Module({
   imports: [
@@ -92,6 +93,7 @@ import { HiringPositionsModule } from './modules/hiring-positions/hiring-positio
     DepartmentsModule,
     DesignationsModule,
     HiringPositionsModule,
+    PhysicalMastersModule,
   ],
   controllers: [AppController],
   providers: [

@@ -13,14 +13,40 @@ import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { Role } from '../../../common/enums/role.enum';
 import { BillingService } from '../services/billing.service';
+import { BillingTaxService } from '../services/billing-tax.service';
+import { ClientBillingPricingService } from '../services/client-billing-pricing.service';
 import { BillingPeriodQueryDto, UpdateBillingRatesDto } from '../dto/billing.dto';
+import { UpsertClientBillingPricingDto } from '../dto/client-billing-pricing.dto';
 import type { AuthedUser } from '../../../common/interfaces/authed-user.interface';
 
 @Controller('admin/billing')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.SUPER_ADMIN)
+@Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
 export class BillingAdminController {
-  constructor(private readonly billing: BillingService) {}
+  constructor(
+    private readonly billing: BillingService,
+    private readonly taxes: BillingTaxService,
+    private readonly clientPricing: ClientBillingPricingService,
+  ) {}
+
+  @Get('tax-options')
+  taxOptions() {
+    return this.taxes.listActiveOptions();
+  }
+
+  @Get('clients/:clientId/pricing')
+  getClientPricing(@Param('clientId') clientId: string) {
+    return this.clientPricing.getPricing(clientId);
+  }
+
+  @Put('clients/:clientId/pricing')
+  saveClientPricing(
+    @Param('clientId') clientId: string,
+    @Body() dto: UpsertClientBillingPricingDto,
+    @Req() req: { user?: AuthedUser },
+  ) {
+    return this.clientPricing.savePricing(clientId, dto, req.user?.sub);
+  }
 
   @Get('rates')
   getRates() {

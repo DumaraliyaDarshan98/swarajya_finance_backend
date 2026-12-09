@@ -7,16 +7,17 @@ import {
   ValidateNested,
   IsEmail,
   Matches,
+  ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
 class ContactDto {
-  @IsOptional()
+  @ValidateIf((o) => typeof o.mobile === 'string' && o.mobile.trim() !== '')
   @IsString()
   @Matches(/^[0-9]{10}$/, { message: 'mobile must be 10 digits' })
   mobile?: string;
 
-  @IsOptional()
+  @ValidateIf((o) => typeof o.emailId === 'string' && o.emailId.trim() !== '')
   @IsEmail()
   emailId?: string;
 }

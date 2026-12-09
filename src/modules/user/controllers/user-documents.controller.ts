@@ -15,7 +15,7 @@ import { diskStorage } from 'multer';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
 import * as express from 'express';
-import { createReadStream, existsSync, statSync } from 'fs';
+import { createReadStream, existsSync, statSync, unlinkSync } from 'fs';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
@@ -41,12 +41,22 @@ function sanitizeFilename(name: string): string {
 
 @Controller('users')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+@Roles(
+  Role.SUPER_ADMIN,
+  Role.INTERNAL_USER,
+  Role.CLIENT_ADMIN,
+  Role.CLIENT_USER,
+)
 export class UserDocumentsController {
   constructor(private readonly usersService: UsersService) {}
 
   @Post('upload-document')
-  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(
+    Role.SUPER_ADMIN,
+    Role.INTERNAL_USER,
+    Role.CLIENT_ADMIN,
+    Role.CLIENT_USER,
+  )
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: MAX_SIZE },
@@ -66,22 +76,31 @@ export class UserDocumentsController {
         },
       }),
       fileFilter: (_req, file, cb) => {
+        if (file.size === 0) {
+          return cb(new Error('EMPTY_FILE'), false);
+        }
         if (!file.mimetype || !ALLOWED_MIMES.includes(file.mimetype)) {
-          return cb(
-            new BadRequestException(
-              'Invalid file type. Allowed: PDF, images, Word docs.',
-            ),
-            false,
-          );
+          return cb(new Error('INVALID_FILE_TYPE'), false);
         }
         cb(null, true);
       },
     }),
   )
   uploadDocument(@Request() req: express.Request): UploadDocumentResponse {
-    const file = (req as unknown as { file?: { filename: string } }).file;
+    const file = (req as unknown as {
+      file?: { filename: string; size?: number };
+    }).file;
     if (!file?.filename) {
       throw new BadRequestException('No file uploaded');
+    }
+    const filePath = join(UPLOAD_DIR, file.filename);
+    if (!existsSync(filePath) || statSync(filePath).size <= 0) {
+      try {
+        unlinkSync(filePath);
+      } catch {
+        /* ignore */
+      }
+      throw new BadRequestException('Uploaded file is empty');
     }
     const prefix = process.env.API_PREFIX || 'api';
     const url = `/${prefix}/users/documents/view/${file.filename}`;

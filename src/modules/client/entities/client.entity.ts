@@ -123,4 +123,7 @@ export class Client {
 
   @UpdateDateColumn()
   updatedAt: Date;
+
+  @Column({ name: 'deleted_at', type: 'timestamp', nullable: true })
+  deletedAt: Date | null;
 }

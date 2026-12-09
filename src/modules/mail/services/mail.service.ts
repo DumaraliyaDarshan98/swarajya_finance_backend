@@ -56,10 +56,17 @@ export class MailService implements OnModuleInit {
     this.partialsRegistered = true;
   }
 
-  private getBrandContext(extra: MailTemplateData = {}): MailTemplateData {
-    const frontendUrl = (
+  private normalizeFrontendUrl(): string {
+    let frontendUrl = (
       process.env.FRONTEND_URL || 'http://localhost:4200'
     ).replace(/\/$/, '');
+    // Avoid sign-in links pointing at the API host when FRONTEND_URL was mis-set.
+    frontendUrl = frontendUrl.replace(/\/api$/i, '');
+    return frontendUrl;
+  }
+
+  private getBrandContext(extra: MailTemplateData = {}): MailTemplateData {
+    const frontendUrl = this.normalizeFrontendUrl();
 
     return {
       brandName: process.env.MAIL_BRAND_NAME || 'Swarajya RAC',
@@ -137,7 +144,7 @@ export class MailService implements OnModuleInit {
     const frontendUrl = (
       process.env.FRONTEND_URL || 'http://localhost:4200'
     ).replace(/\/$/, '');
-    const resetLink = `${frontendUrl}/reset-password?token=${token}`;
+    const resetLink = `${frontendUrl}/auth/reset-password?token=${encodeURIComponent(token)}`;
 
     return this.sendMail(email, 'Reset your Swarajya RAC password', 'forgot-password', {
       resetLink,

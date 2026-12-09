@@ -72,6 +72,11 @@ export function inferModuleFromPath(path: string | null): string {
     if (next === 'departments') return 'DEPARTMENTS';
     if (next === 'designations') return 'DESIGNATIONS';
     if (next === 'hiring-positions') return 'HIRING_POSITIONS';
+    if (next === 'physical-verification-types') return 'PHYSICAL_VERIFICATION_TYPE';
+    if (next === 'physical-verification-sub-categories') {
+      return 'PHYSICAL_VERIFICATION_SUB_CATEGORY';
+    }
+    if (next === 'physical-products') return 'PHYSICAL_PRODUCT';
     return 'ADMIN';
   }
   return segment.replace(/-/g, '_').toUpperCase().slice(0, 80);

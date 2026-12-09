@@ -14,17 +14,15 @@ export class UserRepository extends BaseRepository<User> {
   }
 
   findByEmail(email: string): Promise<User | null> {
-    return this.repository.findOne({
-      where: { email },
-      relations: {
-        client: true,
-        customRole: {
-          rolePermissions: {
-            module: true,
-          },
-        },
-      },
-    });
+    const normalized = email.trim().toLowerCase();
+    return this.repository
+      .createQueryBuilder('user')
+      .leftJoinAndSelect('user.client', 'client')
+      .leftJoinAndSelect('user.customRole', 'customRole')
+      .leftJoinAndSelect('customRole.rolePermissions', 'rolePermissions')
+      .leftJoinAndSelect('rolePermissions.module', 'module')
+      .where('LOWER(user.email) = :email', { email: normalized })
+      .getOne();
   }
 
   findByIdWithRelations(id: string): Promise<User | null> {

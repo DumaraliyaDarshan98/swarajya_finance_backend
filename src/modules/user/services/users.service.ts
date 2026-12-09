@@ -44,7 +44,10 @@ export class UsersService {
   }
 
   findById(id: string) {
-    return this.repo.findOne({ where: { id } });
+    return this.repo.findOne({
+      where: { id },
+      relations: ['client', 'customRole'],
+    });
   }
 
   save(user: Partial<User>) {
@@ -89,6 +92,7 @@ export class UsersService {
         'user.role',
         'user.createdAt',
         'user.customRoleId',
+        'user.isActive',
       ])
       .leftJoin('user.client', 'client')
       .leftJoin('user.customRole', 'customRole')
@@ -114,16 +118,16 @@ export class UsersService {
         throw new ForbiddenException('Access denied');
       }
       if (!query.role) {
-        qb.andWhere('user.role = :clientStaffRole', {
-          clientStaffRole: Role.CLIENT_USER,
-        }); 
+        qb.andWhere('user.role IN (:...clientOrgRoles)', {
+          clientOrgRoles: [Role.CLIENT_ADMIN, Role.CLIENT_USER],
+        });
       }
     } else if (isClientTenant) {
       const clientId = this.requireClientId(user);
       qb.andWhere('client.id = :clientId', { clientId });
       if (!query.role) {
-        qb.andWhere('user.role = :clientStaffRole', {
-          clientStaffRole: Role.CLIENT_USER,
+        qb.andWhere('user.role IN (:...clientOrgRoles)', {
+          clientOrgRoles: [Role.CLIENT_ADMIN, Role.CLIENT_USER],
         });
       }
     } else if (isPlatformAdmin) {
@@ -147,7 +151,9 @@ export class UsersService {
       qb.andWhere('user.role = :role', { role: query.role });
     }
 
-    if (query.customRoleId) {
+    if (query.onlyDefaultInternalRole) {
+      qb.andWhere('user.customRoleId IS NULL');
+    } else if (query.customRoleId) {
       qb.andWhere('user.customRoleId = :customRoleId', {
         customRoleId: query.customRoleId,
       });
@@ -266,12 +272,23 @@ export class UsersService {
     });
     const saved = await this.repo.save(user);
 
+    let roleLabel =
+      saved.role === Role.SUPER_ADMIN ? 'Super Admin' : 'Internal User';
+    if (dto.customRoleId) {
+      const customRole = await this.roleRepo.findOne({
+        where: { id: dto.customRoleId },
+      });
+      if (customRole?.name?.trim()) {
+        roleLabel = customRole.name.trim();
+      }
+    }
+
     try {
       await this.mailService.sendInternalUserCredentials(
         saved.email,
         saved.fullName,
         password,
-        saved.role === Role.SUPER_ADMIN ? 'Super Admin' : 'Internal User',
+        roleLabel,
       );
     } catch (err) {
       this.logger.error(
@@ -529,6 +546,7 @@ export class UsersService {
       user.customRoleId = dto.customRoleId || null;
     }
 
+    if (dto.isActive != null) user.isActive = dto.isActive;
     if (dto.fullName != null) user.fullName = dto.fullName;
     if (dto.employeeType != null) user.employeeType = dto.employeeType;
     if (dto.mobileNumber != null) user.mobileNumber = dto.mobileNumber;

@@ -182,6 +182,9 @@ export class User {
   })
   additionalCertUrl: string | null;
 
+  @Column({ name: 'is_active', type: 'boolean', default: true })
+  isActive: boolean;
+
   @CreateDateColumn()
   createdAt: Date;
 }

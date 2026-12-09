@@ -31,11 +31,7 @@ export class GeoLookupService {
       locationLabel: null,
     };
     if (!ip || this.isPrivateIp(ip)) {
-      return {
-        ...empty,
-        locationLabel: ip ? 'Local network' : 'Unknown',
-        country: ip ? 'Local' : null,
-      };
+      return empty;
     }
 
     const cached = this.cache.get(ip);

@@ -244,13 +244,9 @@ export class PhysicalVerificationService {
       this.normalizeOptional(dto.verificationSubCategory) ??
       existing?.verificationSubCategory ??
       null;
+    // fiType is set by the client from the sub-category name when the verification type is FI.
     const fiType =
-      this.normalizeOptional(dto.fiType) ??
-      (dto.physicalVerificationType === 'FI' || existing?.physicalVerificationType === 'FI'
-        ? subCategory
-        : null) ??
-      existing?.fiType ??
-      null;
+      this.normalizeOptional(dto.fiType) ?? existing?.fiType ?? null;
 
     const applicantDto = {
       ...(dto.applicant ?? {}),

@@ -1,12 +1,16 @@
 import { HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Between, Repository } from 'typeorm';
+import { Between, In, Repository } from 'typeorm';
 import { BillingRateConfig } from '../entities/billing-rate-config.entity';
+import { BillingTax } from '../entities/billing-tax.entity';
+import { ClientBillingConfig } from '../entities/client-billing-config.entity';
 import { UpdateBillingRatesDto } from '../dto/billing.dto';
 import { Client } from '../../client/entities/client.entity';
 import { OcrVerification } from '../../ocr-verification/entities/ocr-verification.entity';
 import { DigitalVerification } from '../../digital-verification/entities/digital-verification.entity';
 import { PhysicalVerification } from '../../physical-verification/entities/physical-verification.entity';
+import { PhysicalVerificationType } from '../../physical-masters/entities/physical-verification-type.entity';
+import { PhysicalVerificationSubCategory } from '../../physical-masters/entities/physical-verification-sub-category.entity';
 import type { OcrDocumentsPayload } from '../../ocr-verification/interfaces/ocr-documents-payload.interface';
 import type { ScrapePayload } from '../../digital-verification/interfaces/scrape-payload.interface';
 import type { APIResponseInterface } from '../../../common/interfaces/response.interface';
@@ -17,8 +21,8 @@ import type {
   ClientBillDetail,
   ClientBillHistoryMonth,
   ClientBillSummary,
+  ClientPricingSnapshot,
 } from '../interfaces/billing.interface';
-
 function money(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
@@ -135,6 +139,10 @@ export class BillingService {
   constructor(
     @InjectRepository(BillingRateConfig)
     private readonly ratesRepo: Repository<BillingRateConfig>,
+    @InjectRepository(ClientBillingConfig)
+    private readonly clientBillingRepo: Repository<ClientBillingConfig>,
+    @InjectRepository(BillingTax)
+    private readonly taxRepo: Repository<BillingTax>,
     @InjectRepository(Client)
     private readonly clientRepo: Repository<Client>,
     @InjectRepository(OcrVerification)
@@ -143,6 +151,10 @@ export class BillingService {
     private readonly digitalRepo: Repository<DigitalVerification>,
     @InjectRepository(PhysicalVerification)
     private readonly physicalRepo: Repository<PhysicalVerification>,
+    @InjectRepository(PhysicalVerificationType)
+    private readonly typeRepo: Repository<PhysicalVerificationType>,
+    @InjectRepository(PhysicalVerificationSubCategory)
+    private readonly subRepo: Repository<PhysicalVerificationSubCategory>,
   ) {}
 
   private emptyRates(): BillingRatesView {
@@ -335,7 +347,7 @@ export class BillingService {
       monthsCovered: 0,
     };
 
-    const periodRates = this.pickRatesForDate(rateRows, from);
+    const periodRates = { ...this.pickRatesForDate(rateRows, from) };
 
     const ocrRows = await this.ocrRepo.find({
       where: {
@@ -495,21 +507,61 @@ export class BillingService {
       }
     }
 
+    // Client-wise pricing (verification type/sub + monthly + taxes).
+    const clientCfg = await this.clientBillingRepo.findOne({
+      where: { clientId: client.id },
+    });
+    let clientPricing: ClientPricingSnapshot | null = null;
+    const priceCurrency = clientCfg?.currency || periodRates.currency || 'INR';
+
     const physicalRows = await this.physicalRepo.find({
       where: {
         clientId: client.id,
-        status: 'REPORT_GENERATED',
-        updatedAt: Between(from, to),
+        createdAt: Between(from, to),
       },
-      order: { updatedAt: 'ASC' },
+      order: { createdAt: 'ASC' },
     });
+
+    const priceMap = new Map<string, number>();
+    for (const p of clientCfg?.verificationPrices ?? []) {
+      priceMap.set(
+        `${p.verificationTypeId}::${p.verificationSubCategoryId}`,
+        money(num(p.amount)),
+      );
+    }
+
+    const typeIds = [
+      ...new Set(
+        physicalRows
+          .map((p) => p.physicalVerificationType)
+          .filter((v): v is string => !!v?.trim()),
+      ),
+    ];
+    const subIds = [
+      ...new Set(
+        physicalRows
+          .map((p) => p.verificationSubCategory)
+          .filter((v): v is string => !!v?.trim()),
+      ),
+    ];
+    const types = typeIds.length
+      ? await this.typeRepo.find({ where: { id: In(typeIds) } })
+      : [];
+    const subs = subIds.length
+      ? await this.subRepo.find({ where: { id: In(subIds) } })
+      : [];
+    const typeName = new Map(types.map((t) => [t.id, t.name]));
+    const subName = new Map(subs.map((s) => [s.id, s.name]));
 
     for (const phys of physicalRows) {
       usage.physicalVerifications += 1;
-      const whenDate = phys.reportGeneratedAt ?? phys.updatedAt ?? phys.createdAt;
+      const whenDate = phys.createdAt;
       const when = whenDate.toISOString();
-      const rates = this.pickRatesForDate(rateRows, whenDate);
-      const amt = money(rates.physicalVerificationCost);
+      const typeId = phys.physicalVerificationType?.trim() || '';
+      const subId = phys.verificationSubCategory?.trim() || '';
+      const amt = money(priceMap.get(`${typeId}::${subId}`) ?? 0);
+      const tLabel = typeName.get(typeId) || typeId || 'Verification';
+      const sLabel = subName.get(subId) || subId || 'Sub type';
       pushLine({
         category: 'PHYSICAL_VERIFICATION',
         categoryLabel: 'Physical verification',
@@ -517,66 +569,112 @@ export class BillingService {
         quantity: 1,
         unitRate: amt,
         amount: amt,
-        description: `Physical verification report generated${
+        description: `Physical case created — ${tLabel} / ${sLabel}${
           phys.customerName ? ` — ${phys.customerName}` : ''
         }`,
         referenceType: 'physical',
         referenceId: phys.id,
-        meta: { rateEffectiveFrom: rates.effectiveFrom },
+        meta: {
+          verificationTypeId: typeId,
+          verificationSubCategoryId: subId,
+        },
       });
     }
 
     const months = monthsBetween(from, to);
     usage.monthsCovered = months.length;
+    const taxSelections = clientCfg?.taxes ?? [];
+    const taxIds = taxSelections.map((t) => t.taxId).filter(Boolean);
+    const taxRows = taxIds.length
+      ? await this.taxRepo.find({ where: { id: In(taxIds) } })
+      : [];
+    const taxNameById = new Map(taxRows.map((t) => [t.id, t.name]));
+    const taxBreakdown: ClientPricingSnapshot['taxes'] = [];
+
     for (const m of months) {
-      const monthRates = this.pickRatesForDate(rateRows, m.start);
       const label = m.start.toLocaleString('en-IN', {
         month: 'long',
         year: 'numeric',
       });
       const stamp = m.end.toISOString();
-      if (money(monthRates.monthlySmsCost) > 0) {
+      const monthKeyId = monthKey(m.start);
+      let monthlyBase = 0;
+
+      const serverAmt = money(num(clientCfg?.monthlyServerCost));
+      if (serverAmt > 0) {
+        monthlyBase = money(monthlyBase + serverAmt);
+        pushLine({
+          category: 'MONTHLY_SERVER',
+          categoryLabel: 'Server (monthly)',
+          occurredAt: stamp,
+          quantity: 1,
+          unitRate: serverAmt,
+          amount: serverAmt,
+          description: `Monthly server cost — ${label}`,
+          referenceType: 'monthly',
+          referenceId: monthKeyId,
+        });
+      }
+
+      const smsAmt = money(num(clientCfg?.monthlySmsCost));
+      if (smsAmt > 0) {
+        monthlyBase = money(monthlyBase + smsAmt);
         pushLine({
           category: 'MONTHLY_SMS',
           categoryLabel: 'SMS (monthly)',
           occurredAt: stamp,
           quantity: 1,
-          unitRate: money(monthRates.monthlySmsCost),
-          amount: money(monthRates.monthlySmsCost),
+          unitRate: smsAmt,
+          amount: smsAmt,
           description: `Monthly SMS cost — ${label}`,
           referenceType: 'monthly',
-          referenceId: monthKey(m.start),
-          meta: { rateEffectiveFrom: monthRates.effectiveFrom },
+          referenceId: monthKeyId,
         });
       }
-      if (money(monthRates.monthlyEmailCost) > 0) {
+
+      for (const sel of taxSelections) {
+        const rate = num(sel.ratePercent);
+        const taxAmt = money((monthlyBase * rate) / 100);
+        if (taxAmt <= 0 && rate <= 0) continue;
+        const taxName = taxNameById.get(sel.taxId) || 'Tax';
         pushLine({
-          category: 'MONTHLY_EMAIL',
-          categoryLabel: 'Email (monthly)',
+          category: 'TAX',
+          categoryLabel: taxName,
           occurredAt: stamp,
           quantity: 1,
-          unitRate: money(monthRates.monthlyEmailCost),
-          amount: money(monthRates.monthlyEmailCost),
-          description: `Monthly email cost — ${label}`,
+          unitRate: taxAmt,
+          amount: taxAmt,
+          description: `${taxName} (${rate}%) on monthly charges — ${label}`,
           referenceType: 'monthly',
-          referenceId: monthKey(m.start),
-          meta: { rateEffectiveFrom: monthRates.effectiveFrom },
+          referenceId: monthKeyId,
+          meta: { taxId: sel.taxId, ratePercent: rate, monthlyBase },
         });
+        const existing = taxBreakdown.find((t) => t.taxId === sel.taxId);
+        if (existing) {
+          existing.amount = money(existing.amount + taxAmt);
+        } else {
+          taxBreakdown.push({
+            taxId: sel.taxId,
+            taxName,
+            ratePercent: rate,
+            amount: taxAmt,
+          });
+        }
       }
-      if (money(monthRates.monthlyOtherCost) > 0) {
-        pushLine({
-          category: 'MONTHLY_OTHER',
-          categoryLabel: 'Other (monthly)',
-          occurredAt: stamp,
-          quantity: 1,
-          unitRate: money(monthRates.monthlyOtherCost),
-          amount: money(monthRates.monthlyOtherCost),
-          description: `Other monthly cost — ${label}`,
-          referenceType: 'monthly',
-          referenceId: monthKey(m.start),
-          meta: { rateEffectiveFrom: monthRates.effectiveFrom },
-        });
-      }
+    }
+
+    if (clientCfg) {
+      clientPricing = {
+        monthlyServerCost: money(num(clientCfg.monthlyServerCost)),
+        monthlySmsCost: money(num(clientCfg.monthlySmsCost)),
+        petrolCostPerKm: money(num(clientCfg.petrolCostPerKm)),
+        taxes: taxBreakdown,
+      };
+      // Surface client monthly rates into rates view for existing UI cards.
+      periodRates.monthlySmsCost = clientPricing.monthlySmsCost;
+      periodRates.monthlyOtherCost = clientPricing.monthlyServerCost;
+      periodRates.physicalVerificationCost = 0;
+      periodRates.currency = priceCurrency;
     }
 
     lineItems.sort(
@@ -596,10 +694,11 @@ export class BillingService {
       clientId: client.id,
       companyName: client.companyName || client.email || client.id,
       email: client.email ?? null,
-      currency: periodRates.currency,
+      currency: priceCurrency,
       periodFrom: from.toISOString(),
       periodTo: to.toISOString(),
       rates: periodRates,
+      clientPricing,
       usage,
       totalsByCategory,
       totalAmount,
@@ -631,7 +730,7 @@ export class BillingService {
     const client = await this.requireClient(clientId);
     const rateRows = await this.loadRateRows();
 
-    const [ocrMin, digMin, physMin] = await Promise.all([
+    const [ocrMin, digMin, physMin, clientCfg] = await Promise.all([
       this.ocrRepo
         .createQueryBuilder('o')
         .select('MIN(o.created_at)', 'min')
@@ -647,12 +746,24 @@ export class BillingService {
         .select('MIN(p.created_at)', 'min')
         .where('p.client_id = :id', { id: clientId })
         .getRawOne<{ min: Date | string | null }>(),
+      this.clientBillingRepo.findOne({ where: { clientId } }),
     ]);
 
     const dates = [ocrMin?.min, digMin?.min, physMin?.min]
       .filter(Boolean)
       .map((d) => new Date(d as string | Date))
       .filter((d) => !Number.isNaN(d.getTime()));
+
+    const hasClientMonthly =
+      !!clientCfg &&
+      (num(clientCfg.monthlyServerCost) > 0 ||
+        num(clientCfg.monthlySmsCost) > 0 ||
+        (clientCfg.taxes?.length ?? 0) > 0 ||
+        (clientCfg.verificationPrices?.length ?? 0) > 0);
+
+    if (hasClientMonthly && clientCfg?.createdAt) {
+      dates.push(new Date(clientCfg.createdAt));
+    }
 
     if (!dates.length) {
       return {
@@ -669,13 +780,7 @@ export class BillingService {
 
     for (const m of months) {
       const bill = await this.buildBillForClient(client, m.start, m.end, rateRows);
-      if (
-        bill.totalAmount <= 0 &&
-        bill.usage.successfulOcrDocuments === 0 &&
-        bill.usage.successfulScrapes === 0 &&
-        bill.usage.physicalVerifications === 0 &&
-        bill.usage.triangulationCases === 0
-      ) {
+      if (bill.totalAmount <= 0) {
         continue;
       }
       history.push({
