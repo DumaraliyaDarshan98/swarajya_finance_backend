@@ -504,13 +504,13 @@ export class UsersService {
           ]
             .map((part) => (part ?? '').trim())
             .filter(Boolean);
-          client.address = addressParts.length
-            ? addressParts.join(', ')
-            : (client.address ?? null);
+          if (addressParts.length) {
+            client.address = addressParts.join(', ');
+          }
         }
-        if (dto.pincode != null) client.pinCode = saved.pincode ?? null;
-        if (dto.state != null) client.state = saved.state ?? null;
-        if (dto.city != null) client.city = saved.city ?? null;
+        if (dto.pincode != null) client.pinCode = saved.pincode ?? client.pinCode;
+        if (dto.state != null) client.state = saved.state ?? client.state;
+        if (dto.city != null) client.city = saved.city ?? client.city;
         if (dto.country != null) client.country = saved.country ?? client.country;
         await this.clientRepo.save(client);
       }
