@@ -25,7 +25,7 @@ import { UpdateSettingDto } from '../dto/update-setting.dto';
 
 @Controller('admin/settings')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.SUPER_ADMIN)
+@Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
 export class SuperAdminSettingsController {
   constructor(private readonly settingsService: SuperAdminSettingsService) {}
 

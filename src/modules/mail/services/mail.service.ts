@@ -56,10 +56,16 @@ export class MailService implements OnModuleInit {
     this.partialsRegistered = true;
   }
 
+  /**
+   * SPA origin for links in email (login, reset password, careers).
+   * Set FRONTEND_URL to the Angular app host only — not the API base (no trailing /api).
+   */
   private normalizeFrontendUrl(): string {
     let frontendUrl = (
       process.env.FRONTEND_URL || 'http://localhost:4200'
-    ).replace(/\/$/, '');
+    )
+      .trim()
+      .replace(/\/$/, '');
     // Avoid sign-in / reset links pointing at the API host when FRONTEND_URL was mis-set
     // (e.g. https://host/api or https://host/api/api).
     frontendUrl = frontendUrl.replace(/(\/api)+$/i, '');
@@ -297,6 +303,7 @@ export class MailService implements OnModuleInit {
     skill: string;
     resumeName: string;
   }) {
+    const frontendUrl = this.normalizeFrontendUrl();
     return this.sendMail(
       params.email,
       'We received your job application — Swarajya RAC',
@@ -308,6 +315,9 @@ export class MailService implements OnModuleInit {
         mobileNumber: params.mobileNumber,
         skill: params.skill,
         resumeName: params.resumeName,
+        careersUrl: `${frontendUrl}/careers`,
+        websiteUrl: frontendUrl,
+        hidePortalSignIn: true,
         preheader: 'Thank you for applying — we have received your application',
       },
     );

@@ -21,10 +21,10 @@ import { MailService } from '../../mail/services/mail.service';
 import { ClientSettings } from '../interfaces/client-settings.interface';
 
 const DEFAULT_CLIENT_SETTINGS: ClientSettings = {
-  digitalFlow: true,
+  digitalFlow: false,
   physical: true,
-  ocr: true,
-  triangulation: true,
+  ocr: false,
+  triangulation: false,
   maxUsers: null,
   maxRoles: null,
 };

@@ -85,9 +85,15 @@
                     &nbsp;·&nbsp;{{supportPhone}}
                     {{/if}}
                     <br />
+                    {{#if hidePortalSignIn}}
+                    <a href="{{#if careersUrl}}{{careersUrl}}{{else}}{{frontendUrl}}/careers{{/if}}" style="color:{{brandPrimary}};text-decoration:none;">Careers</a>
+                    &nbsp;·&nbsp;
+                    <a href="{{#if websiteUrl}}{{websiteUrl}}{{else}}{{frontendUrl}}{{/if}}" style="color:{{brandPrimary}};text-decoration:none;">Website</a>
+                    {{else}}
                     <a href="{{loginUrl}}" style="color:{{brandPrimary}};text-decoration:none;">Sign in</a>
                     &nbsp;·&nbsp;
                     <a href="{{frontendUrl}}" style="color:{{brandPrimary}};text-decoration:none;">Website</a>
+                    {{/if}}
                     <br /><br />
                     © {{year}} {{brandName}}. All rights reserved.<br />
                     <span style="color:#adb5bd;">This is an automated message. Please do not reply directly to this email.</span>

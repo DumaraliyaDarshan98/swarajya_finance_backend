@@ -114,6 +114,7 @@ export class DashboardAnalyticsService {
         this.userRepo
           .createQueryBuilder('u')
           .where('u.client_id = :clientId', { clientId })
+          .andWhere('u.role = :clientUserRole', { clientUserRole: Role.CLIENT_USER })
           .getCount(),
         this.roleRepo
           .createQueryBuilder('r')

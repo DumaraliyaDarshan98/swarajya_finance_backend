@@ -121,6 +121,15 @@ export class JobApplicationService {
       throw new BadRequestException('Resume file is required');
     }
 
+    const existingApplication = await this.repo.findOne({
+      where: { email, hiringPositionId },
+    });
+    if (existingApplication) {
+      throw new BadRequestException(
+        'You have already applied for this position with this email',
+      );
+    }
+
     const row = this.repo.create({
       fullName,
       email,

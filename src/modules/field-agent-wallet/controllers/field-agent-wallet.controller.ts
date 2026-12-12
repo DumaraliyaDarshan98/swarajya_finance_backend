@@ -24,7 +24,7 @@ export class FieldAgentWalletController {
   }
 
   @Put('admin/payout-settings')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   updatePayoutSettings(@Body() dto: UpdatePayoutSettingsDto, @Request() req: AuthedReq) {
     return this.service.updatePayoutSettings(dto, req.user);
   }
@@ -66,19 +66,19 @@ export class FieldAgentWalletController {
   }
 
   @Get('admin/summary')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   getAdminSummary(@Request() req: AuthedReq) {
     return this.service.getAdminSummary(req.user);
   }
 
   @Get('admin/agents')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   listAgentOverviews(@Request() req: AuthedReq) {
     return this.service.listAgentOverviews(req.user);
   }
 
   @Get('admin/agents/:fieldAgentUserId')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   getAdminAgentOverview(
     @Param('fieldAgentUserId') fieldAgentUserId: string,
     @Request() req: AuthedReq,
@@ -87,19 +87,19 @@ export class FieldAgentWalletController {
   }
 
   @Get('admin/transactions')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   listAdminTransactions(@Query() query: ListWalletTransactionsQueryDto, @Request() req: AuthedReq) {
     return this.service.listTransactions(query, req.user);
   }
 
   @Get('admin/withdrawals')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   listAdminWithdrawals(@Query() query: ListWithdrawalsQueryDto, @Request() req: AuthedReq) {
     return this.service.listWithdrawals(query, req.user);
   }
 
   @Patch('admin/withdrawals/:id/approve')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   approveWithdrawal(
     @Param('id') id: string,
     @Body() dto: ReviewWithdrawalDto,
@@ -109,7 +109,7 @@ export class FieldAgentWalletController {
   }
 
   @Patch('admin/withdrawals/:id/reject')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   rejectWithdrawal(
     @Param('id') id: string,
     @Body() dto: ReviewWithdrawalDto,

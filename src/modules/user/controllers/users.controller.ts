@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
   Body,
   Param,
   Query,
@@ -64,5 +65,11 @@ export class UsersController {
     @Request() req: any,
   ) {
     return this.service.updateInternalUser(id, dto, req.user);
+  }
+
+  @Delete(':id')
+  @Roles(Role.SUPER_ADMIN)
+  deleteInternalUser(@Param('id') id: string) {
+    return this.service.deleteById(id);
   }
 }

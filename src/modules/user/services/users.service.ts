@@ -480,6 +480,42 @@ export class UsersService {
     if (dto.pincode != null) user.pincode = dto.pincode;
 
     const saved = await this.repo.save(user);
+
+    if (saved.role === Role.CLIENT_ADMIN && saved.client?.id) {
+      const client = await this.clientRepo.findOne({
+        where: { id: saved.client.id },
+      });
+      if (client) {
+        if (dto.mobileNumber != null && saved.mobileNumber) {
+          client.mobileNumber = saved.mobileNumber;
+          client.phone = saved.mobileNumber;
+        }
+        if (
+          dto.flatPlotNo != null ||
+          dto.addressLine1 != null ||
+          dto.addressLine2 != null ||
+          dto.landmark != null
+        ) {
+          const addressParts = [
+            saved.flatPlotNo,
+            saved.addressLine1,
+            saved.addressLine2,
+            saved.landmark,
+          ]
+            .map((part) => (part ?? '').trim())
+            .filter(Boolean);
+          client.address = addressParts.length
+            ? addressParts.join(', ')
+            : (client.address ?? null);
+        }
+        if (dto.pincode != null) client.pinCode = saved.pincode ?? null;
+        if (dto.state != null) client.state = saved.state ?? null;
+        if (dto.city != null) client.city = saved.city ?? null;
+        if (dto.country != null) client.country = saved.country ?? client.country;
+        await this.clientRepo.save(client);
+      }
+    }
+
     const { password, resetToken, resetTokenExpiry, ...safe } = saved;
     return {
       code: HttpStatus.OK,

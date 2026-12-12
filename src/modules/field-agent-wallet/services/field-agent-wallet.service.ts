@@ -155,6 +155,10 @@ export class FieldAgentWalletService {
     return Number(value) || 0;
   }
 
+  private isPlatformAdmin(user: AuthedUser): boolean {
+    return user.role === Role.SUPER_ADMIN || user.role === Role.INTERNAL_USER;
+  }
+
   private roundMoney(value: number): number {
     return Math.round((Number(value) || 0) * 100) / 100;
   }
@@ -248,7 +252,7 @@ export class FieldAgentWalletService {
     dto: UpdatePayoutSettingsDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PayoutSettingsView>> {
-    if (user.role !== Role.SUPER_ADMIN) {
+    if (!this.isPlatformAdmin(user)) {
       throw new ForbiddenException('Only super admin can update payout settings');
     }
     const row = await this.getOrCreatePayoutSettings();
@@ -621,7 +625,7 @@ export class FieldAgentWalletService {
     if (user.role === Role.FIELD_AGENT) {
       if (!user.sub) throw new ForbiddenException('Field agent identity missing');
       qb.andWhere('tx.field_agent_user_id = :agentUserId', { agentUserId: user.sub });
-    } else if (user.role === Role.SUPER_ADMIN) {
+    } else if (this.isPlatformAdmin(user)) {
       if (query.fieldAgentUserId?.trim()) {
         qb.andWhere('tx.field_agent_user_id = :filterAgentId', {
           filterAgentId: query.fieldAgentUserId.trim(),
@@ -657,7 +661,7 @@ export class FieldAgentWalletService {
   }
 
   async listAgentOverviews(user: AuthedUser): Promise<APIResponseInterface<AgentWalletOverview[]>> {
-    if (user.role !== Role.SUPER_ADMIN) {
+    if (!this.isPlatformAdmin(user)) {
       throw new ForbiddenException('Only super admin can view agent wallet overview');
     }
 
@@ -729,7 +733,7 @@ export class FieldAgentWalletService {
     fieldAgentUserId: string,
     user: AuthedUser,
   ): Promise<APIResponseInterface<AgentWalletOverview>> {
-    if (user.role !== Role.SUPER_ADMIN) {
+    if (!this.isPlatformAdmin(user)) {
       throw new ForbiddenException('Only super admin can view agent wallet overview');
     }
 
@@ -774,7 +778,7 @@ export class FieldAgentWalletService {
       pendingWithdrawals: number;
     }>
   > {
-    if (user.role !== Role.SUPER_ADMIN) {
+    if (!this.isPlatformAdmin(user)) {
       throw new ForbiddenException('Only super admin can view wallet summary');
     }
 
@@ -978,7 +982,7 @@ export class FieldAgentWalletService {
     if (user.role === Role.FIELD_AGENT) {
       if (!user.sub) throw new ForbiddenException('Field agent identity missing');
       qb.andWhere('wr.field_agent_user_id = :agentUserId', { agentUserId: user.sub });
-    } else if (user.role === Role.SUPER_ADMIN) {
+    } else if (this.isPlatformAdmin(user)) {
       if (query.fieldAgentUserId?.trim()) {
         qb.andWhere('wr.field_agent_user_id = :filterAgentId', {
           filterAgentId: query.fieldAgentUserId.trim(),
@@ -1018,7 +1022,7 @@ export class FieldAgentWalletService {
     dto: ReviewWithdrawalDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<WithdrawalRequestView>> {
-    if (user.role !== Role.SUPER_ADMIN || !user.sub) {
+    if (!this.isPlatformAdmin(user) || !user.sub) {
       throw new ForbiddenException('Only super admin can review withdrawal requests');
     }
 

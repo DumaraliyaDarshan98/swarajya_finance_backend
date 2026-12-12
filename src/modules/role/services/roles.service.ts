@@ -88,9 +88,9 @@ export class RolesService {
       }
       await this.validateClientRoleCreationLimit(dto.clientId);
     } else {
-      if (user.role !== RoleEnum.SUPER_ADMIN) {
+      if (!this.isPlatformAdmin(user.role)) {
         throw new ForbiddenException(
-          'Only super admin can create internal roles',
+          'Only platform admins can create internal roles',
         );
       }
     }
