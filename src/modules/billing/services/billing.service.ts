@@ -11,6 +11,7 @@ import { DigitalVerification } from '../../digital-verification/entities/digital
 import { PhysicalVerification } from '../../physical-verification/entities/physical-verification.entity';
 import { PhysicalVerificationType } from '../../physical-masters/entities/physical-verification-type.entity';
 import { PhysicalVerificationSubCategory } from '../../physical-masters/entities/physical-verification-sub-category.entity';
+import { PhysicalVerificationMis } from '../../physical-verification/entities/physical-verification-mis.entity';
 import type { OcrDocumentsPayload } from '../../ocr-verification/interfaces/ocr-documents-payload.interface';
 import type { ScrapePayload } from '../../digital-verification/interfaces/scrape-payload.interface';
 import type { APIResponseInterface } from '../../../common/interfaces/response.interface';
@@ -155,6 +156,8 @@ export class BillingService {
     private readonly typeRepo: Repository<PhysicalVerificationType>,
     @InjectRepository(PhysicalVerificationSubCategory)
     private readonly subRepo: Repository<PhysicalVerificationSubCategory>,
+    @InjectRepository(PhysicalVerificationMis)
+    private readonly misRepo: Repository<PhysicalVerificationMis>,
   ) {}
 
   private emptyRates(): BillingRatesView {
@@ -514,13 +517,26 @@ export class BillingService {
     let clientPricing: ClientPricingSnapshot | null = null;
     const priceCurrency = clientCfg?.currency || periodRates.currency || 'INR';
 
-    const physicalRows = await this.physicalRepo.find({
+    // Physical: only closed (REPORT_GENERATED) cases with client-accepted MIS.
+    const acceptedMis = await this.misRepo.find({
       where: {
         clientId: client.id,
-        createdAt: Between(from, to),
+        status: 'ACCEPTED',
+        decidedAt: Between(from, to),
       },
-      order: { createdAt: 'ASC' },
+      order: { decidedAt: 'ASC' },
     });
+    const acceptedIds = acceptedMis.map((m) => m.physicalVerificationId);
+    const physicalRows = acceptedIds.length
+      ? await this.physicalRepo.find({
+          where: {
+            id: In(acceptedIds),
+            clientId: client.id,
+            status: 'REPORT_GENERATED' as any,
+          },
+        })
+      : [];
+    const physById = new Map(physicalRows.map((p) => [p.id, p]));
 
     const priceMap = new Map<string, number>();
     for (const p of clientCfg?.verificationPrices ?? []) {
@@ -530,17 +546,29 @@ export class BillingService {
       );
     }
 
+    const allSelections = physicalRows.flatMap((p) =>
+      p.verificationSelections?.length
+        ? p.verificationSelections
+        : p.physicalVerificationType && p.verificationSubCategory
+          ? [
+              {
+                verificationTypeId: p.physicalVerificationType,
+                verificationSubCategoryId: p.verificationSubCategory,
+              },
+            ]
+          : [],
+    );
     const typeIds = [
       ...new Set(
-        physicalRows
-          .map((p) => p.physicalVerificationType)
+        allSelections
+          .map((s) => s.verificationTypeId)
           .filter((v): v is string => !!v?.trim()),
       ),
     ];
     const subIds = [
       ...new Set(
-        physicalRows
-          .map((p) => p.verificationSubCategory)
+        allSelections
+          .map((s) => s.verificationSubCategoryId)
           .filter((v): v is string => !!v?.trim()),
       ),
     ];
@@ -553,32 +581,79 @@ export class BillingService {
     const typeName = new Map(types.map((t) => [t.id, t.name]));
     const subName = new Map(subs.map((s) => [s.id, s.name]));
 
-    for (const phys of physicalRows) {
+    for (const mis of acceptedMis) {
+      const phys = physById.get(mis.physicalVerificationId);
+      if (!phys) continue;
       usage.physicalVerifications += 1;
-      const whenDate = phys.createdAt;
+      const whenDate = mis.decidedAt || phys.reportGeneratedAt || phys.createdAt;
       const when = whenDate.toISOString();
-      const typeId = phys.physicalVerificationType?.trim() || '';
-      const subId = phys.verificationSubCategory?.trim() || '';
-      const amt = money(priceMap.get(`${typeId}::${subId}`) ?? 0);
-      const tLabel = typeName.get(typeId) || typeId || 'Verification';
-      const sLabel = subName.get(subId) || subId || 'Sub type';
-      pushLine({
-        category: 'PHYSICAL_VERIFICATION',
-        categoryLabel: 'Physical verification',
-        occurredAt: when,
-        quantity: 1,
-        unitRate: amt,
-        amount: amt,
-        description: `Physical case created — ${tLabel} / ${sLabel}${
-          phys.customerName ? ` — ${phys.customerName}` : ''
-        }`,
-        referenceType: 'physical',
-        referenceId: phys.id,
-        meta: {
-          verificationTypeId: typeId,
-          verificationSubCategoryId: subId,
-        },
-      });
+      const selections =
+        mis.billingPreview?.length
+          ? mis.billingPreview.map((l) => ({
+              verificationTypeId: l.verificationTypeId,
+              verificationSubCategoryId: l.verificationSubCategoryId,
+              unitRate: money(num(l.unitRate)),
+              tLabel:
+                l.verificationTypeName ||
+                typeName.get(l.verificationTypeId) ||
+                l.verificationTypeId,
+              sLabel:
+                l.verificationSubCategoryName ||
+                subName.get(l.verificationSubCategoryId) ||
+                l.verificationSubCategoryId,
+            }))
+          : (
+              phys.verificationSelections?.length
+                ? phys.verificationSelections
+                : phys.physicalVerificationType && phys.verificationSubCategory
+                  ? [
+                      {
+                        verificationTypeId: phys.physicalVerificationType,
+                        verificationSubCategoryId: phys.verificationSubCategory,
+                      },
+                    ]
+                  : []
+            ).map((s) => {
+              const unitRate = money(
+                priceMap.get(
+                  `${s.verificationTypeId}::${s.verificationSubCategoryId}`,
+                ) ?? 0,
+              );
+              return {
+                ...s,
+                unitRate,
+                tLabel:
+                  typeName.get(s.verificationTypeId) ||
+                  s.verificationTypeId ||
+                  'Verification',
+                sLabel:
+                  subName.get(s.verificationSubCategoryId) ||
+                  s.verificationSubCategoryId ||
+                  'Sub type',
+              };
+            });
+
+      for (const sel of selections) {
+        pushLine({
+          category: 'PHYSICAL_VERIFICATION',
+          categoryLabel: 'Physical verification',
+          occurredAt: when,
+          quantity: 1,
+          unitRate: sel.unitRate,
+          amount: sel.unitRate,
+          description: `Physical closed (MIS accepted) — ${sel.tLabel} / ${sel.sLabel}${
+            phys.customerName ? ` — ${phys.customerName}` : ''
+          }`,
+          referenceType: 'physical',
+          referenceId: phys.id,
+          meta: {
+            verificationTypeId: sel.verificationTypeId,
+            verificationSubCategoryId: sel.verificationSubCategoryId,
+            misId: mis.id,
+            misStatus: mis.status,
+          },
+        });
+      }
     }
 
     const months = monthsBetween(from, to);

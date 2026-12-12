@@ -309,8 +309,8 @@ export class ClientsService {
     id: string,
     user: { role: string },
   ): Promise<APIResponseInterface<null>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can delete clients');
+    if (user.role !== Role.SUPER_ADMIN && user.role !== Role.INTERNAL_USER) {
+      throw new ForbiddenException('Only platform admins can delete clients');
     }
     const client = await this.clientRepo.findOne({ where: { id } });
     if (!client || client.deletedAt) {
@@ -318,7 +318,17 @@ export class ClientsService {
     }
 
     client.deletedAt = new Date();
-    await this.clientRepo.save(client);
+    try {
+      await this.clientRepo.save(client);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/deleted_at|Unknown column/i.test(msg)) {
+        throw new BadRequestException(
+          'Client delete is not available: run DB patch for clients.deleted_at',
+        );
+      }
+      throw err;
+    }
 
     await this.userRepo
       .createQueryBuilder()

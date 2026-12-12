@@ -60,8 +60,9 @@ export class MailService implements OnModuleInit {
     let frontendUrl = (
       process.env.FRONTEND_URL || 'http://localhost:4200'
     ).replace(/\/$/, '');
-    // Avoid sign-in links pointing at the API host when FRONTEND_URL was mis-set.
-    frontendUrl = frontendUrl.replace(/\/api$/i, '');
+    // Avoid sign-in / reset links pointing at the API host when FRONTEND_URL was mis-set
+    // (e.g. https://host/api or https://host/api/api).
+    frontendUrl = frontendUrl.replace(/(\/api)+$/i, '');
     return frontendUrl;
   }
 
@@ -141,9 +142,7 @@ export class MailService implements OnModuleInit {
   /* ===================== USE CASES ===================== */
 
   async sendForgotPasswordEmail(email: string, token: string) {
-    const frontendUrl = (
-      process.env.FRONTEND_URL || 'http://localhost:4200'
-    ).replace(/\/$/, '');
+    const frontendUrl = this.normalizeFrontendUrl();
     const resetLink = `${frontendUrl}/auth/reset-password?token=${encodeURIComponent(token)}`;
 
     return this.sendMail(email, 'Reset your Swarajya RAC password', 'forgot-password', {

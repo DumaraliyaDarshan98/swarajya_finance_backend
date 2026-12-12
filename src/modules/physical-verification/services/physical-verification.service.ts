@@ -43,6 +43,7 @@ import { PhysicalFormTemplateService } from './physical-form-template.service';
 import { routeDistanceKm } from '../../field-agent-wallet/helpers/distance.helper';
 import { OcrService } from '../../verification/services/ocr.service';
 import { PhysicalVerificationAutoAssignService } from './physical-verification-auto-assign.service';
+import { PhysicalVerificationMisService } from './physical-verification-mis.service';
 import { mapOcrToPhysicalForm } from '../helpers/map-ocr-to-physical-form.helper';
 
 type AuthedUser = { role: Role; clientId?: string; sub?: string };
@@ -134,6 +135,8 @@ export class PhysicalVerificationService {
     private formTemplateService: PhysicalFormTemplateService,
     private ocrService: OcrService,
     private autoAssignService: PhysicalVerificationAutoAssignService,
+    @Inject(forwardRef(() => PhysicalVerificationMisService))
+    private misService: PhysicalVerificationMisService,
   ) {}
 
   private normalizeOptional(value?: string | null): string | null {
@@ -264,9 +267,33 @@ export class PhysicalVerificationService {
         })
       : emptyParty();
 
+    const selections = Array.isArray(dto.verificationSelections)
+      ? dto.verificationSelections
+          .map((s) => ({
+            verificationTypeId: (s.verificationTypeId || '').trim(),
+            verificationSubCategoryId: (s.verificationSubCategoryId || '').trim(),
+          }))
+          .filter((s) => s.verificationTypeId && s.verificationSubCategoryId)
+      : null;
+    const primaryType =
+      selections?.[0]?.verificationTypeId ||
+      this.normalizeOptional(dto.physicalVerificationType);
+    const primarySub =
+      selections?.[0]?.verificationSubCategoryId || subCategory;
+
     return {
-      physicalVerificationType: this.normalizeOptional(dto.physicalVerificationType),
-      verificationSubCategory: subCategory,
+      physicalVerificationType: primaryType,
+      verificationSubCategory: primarySub,
+      verificationSelections: selections?.length
+        ? selections
+        : primaryType && primarySub
+          ? [
+              {
+                verificationTypeId: primaryType,
+                verificationSubCategoryId: primarySub,
+              },
+            ]
+          : existing?.verificationSelections ?? null,
       fiType: this.normalizeOptional(fiType),
       applicant,
       hasCoApplicant: !!dto.hasCoApplicant,
@@ -1124,6 +1151,7 @@ export class PhysicalVerificationService {
     await this.fieldAgentWalletService.creditForPhysicalCompletion(saved, visits);
     await this.addLog(saved.id, 'COMPLETED', reason, performedByUserId);
     this.telephonyService.triggerFinalReportCall(saved.id, performedByUserId);
+    await this.misService.ensurePendingForClosedCase(saved).catch(() => undefined);
     return saved;
   }
 

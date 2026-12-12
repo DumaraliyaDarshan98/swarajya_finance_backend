@@ -18,4 +18,17 @@ export default registerAs('database', () => ({
   entities: [join(__dirname, '../modules/**/entities/*.entity.{ts,js}')],
   migrations: [join(__dirname, '../database/migrations/*.{ts,js}')],
   migrationsTableName: 'migrations',
+  // Remote MySQL often drops idle sockets (ECONNRESET). Keep pool healthy.
+  retryAttempts: parseInt(process.env.DB_RETRY_ATTEMPTS ?? '5', 10),
+  retryDelay: parseInt(process.env.DB_RETRY_DELAY_MS ?? '3000', 10),
+  extra: {
+    connectionLimit: parseInt(process.env.DB_POOL_SIZE ?? '10', 10),
+    waitForConnections: true,
+    queueLimit: 0,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10_000,
+    // Drop idle pooled connections before typical MySQL wait_timeout.
+    idleTimeout: parseInt(process.env.DB_POOL_IDLE_MS ?? '60000', 10),
+    maxIdle: parseInt(process.env.DB_POOL_MAX_IDLE ?? '5', 10),
+  },
 }));

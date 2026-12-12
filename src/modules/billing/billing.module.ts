@@ -15,6 +15,7 @@ import { DigitalVerification } from '../digital-verification/entities/digital-ve
 import { PhysicalVerification } from '../physical-verification/entities/physical-verification.entity';
 import { PhysicalVerificationType } from '../physical-masters/entities/physical-verification-type.entity';
 import { PhysicalVerificationSubCategory } from '../physical-masters/entities/physical-verification-sub-category.entity';
+import { PhysicalVerificationMis } from '../physical-verification/entities/physical-verification-mis.entity';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { PhysicalVerificationSubCategory } from '../physical-masters/entities/ph
       PhysicalVerification,
       PhysicalVerificationType,
       PhysicalVerificationSubCategory,
+      PhysicalVerificationMis,
     ]),
   ],
   controllers: [

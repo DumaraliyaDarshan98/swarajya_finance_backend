@@ -18,6 +18,15 @@ const ormDBconfig: MysqlConnectionOptions = {
   // Keep in sync with Nest TypeORM config (src/config/database.config.ts).
   synchronize: process.env.DB_SYNCHRONIZE === 'true',
   logging: process.env.DB_LOGGING === 'true',
+  extra: {
+    connectionLimit: parseInt(process.env.DB_POOL_SIZE ?? '10', 10),
+    waitForConnections: true,
+    queueLimit: 0,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10_000,
+    idleTimeout: parseInt(process.env.DB_POOL_IDLE_MS ?? '60000', 10),
+    maxIdle: parseInt(process.env.DB_POOL_MAX_IDLE ?? '5', 10),
+  },
 };
 
 const dbDataSource = new DataSource({

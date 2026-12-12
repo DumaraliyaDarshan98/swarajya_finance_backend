@@ -266,16 +266,27 @@ export class RolesService {
     roleId: string,
     permissions: { moduleId: string; permissions: string[] }[],
   ) {
+    const modules = await this.moduleRepo.find();
+    const codeById = new Map(modules.map((m) => [m.id, m.code]));
+    const auditAllowed = new Set([Permission.VIEW, Permission.LIST]);
+
     const toInsert: Partial<RolePermission>[] = [];
     for (const p of permissions) {
+      const moduleCode = codeById.get(p.moduleId);
       for (const perm of p.permissions) {
-        if (Object.values(Permission).includes(perm as Permission)) {
-          toInsert.push({
-            roleId,
-            moduleId: p.moduleId,
-            permission: perm as Permission,
-          });
+        if (!Object.values(Permission).includes(perm as Permission)) continue;
+        // Audit logs are read-only — ignore ADD/EDIT/DELETE even if sent by older clients.
+        if (
+          moduleCode === 'AUDIT_LOG' &&
+          !auditAllowed.has(perm as Permission)
+        ) {
+          continue;
         }
+        toInsert.push({
+          roleId,
+          moduleId: p.moduleId,
+          permission: perm as Permission,
+        });
       }
     }
     if (toInsert.length) {

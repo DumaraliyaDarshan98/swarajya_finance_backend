@@ -40,6 +40,12 @@ export class PhysicalVerification {
   @Column({ name: 'verification_sub_category', type: 'varchar', length: 100, nullable: true })
   verificationSubCategory: string | null;
 
+  /** Multi type/sub pairs for billing: [{ verificationTypeId, verificationSubCategoryId }] */
+  @Column({ name: 'verification_selections', type: 'json', nullable: true })
+  verificationSelections:
+    | { verificationTypeId: string; verificationSubCategoryId: string }[]
+    | null;
+
   @Column({ name: 'applicant', type: 'json' })
   applicant: PhysicalPartyDetails;
 

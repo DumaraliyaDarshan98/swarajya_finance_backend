@@ -48,6 +48,14 @@ class CompleteRemarkItemDto {
   @IsOptional() @IsString() remark?: string;
 }
 
+class VerificationSelectionDto {
+  @IsString()
+  verificationTypeId!: string;
+
+  @IsString()
+  verificationSubCategoryId!: string;
+}
+
 export class UpsertPhysicalVerificationDto {
   @IsOptional()
   @IsString()
@@ -56,6 +64,12 @@ export class UpsertPhysicalVerificationDto {
   @IsOptional()
   @IsString()
   verificationSubCategory?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => VerificationSelectionDto)
+  verificationSelections?: VerificationSelectionDto[];
 
   @IsOptional()
   @IsString()

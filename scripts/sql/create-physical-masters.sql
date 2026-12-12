@@ -45,7 +45,8 @@ INSERT IGNORE INTO physical_verification_types (id, name, is_active) VALUES
   ('a1000001-0001-4000-8000-000000000004', 'Investigation', 1),
   ('a1000001-0001-4000-8000-000000000005', 'Mystery Call', 1),
   ('a1000001-0001-4000-8000-000000000006', 'Mystery Shopping', 1),
-  ('a1000001-0001-4000-8000-000000000007', 'Complaint', 1);
+  ('a1000001-0001-4000-8000-000000000007', 'Complaint', 1),
+  ('a1000001-0001-4000-8000-000000000008', 'Multiselection', 1);
 
 INSERT IGNORE INTO physical_verification_sub_categories (id, verification_type_id, name, is_active) VALUES
   (UUID(), 'a1000001-0001-4000-8000-000000000001', 'Residence PD', 1),
@@ -68,7 +69,10 @@ INSERT IGNORE INTO physical_verification_sub_categories (id, verification_type_i
   (UUID(), 'a1000001-0001-4000-8000-000000000006', 'Staff Behaviour', 1),
   (UUID(), 'a1000001-0001-4000-8000-000000000007', 'Service Complaint', 1),
   (UUID(), 'a1000001-0001-4000-8000-000000000007', 'Staff Complaint', 1),
-  (UUID(), 'a1000001-0001-4000-8000-000000000007', 'Process Complaint', 1);
+  (UUID(), 'a1000001-0001-4000-8000-000000000007', 'Process Complaint', 1),
+  (UUID(), 'a1000001-0001-4000-8000-000000000008', 'Combined Selection', 1),
+  (UUID(), 'a1000001-0001-4000-8000-000000000008', 'Multiple Locations', 1),
+  (UUID(), 'a1000001-0001-4000-8000-000000000008', 'Mixed Verification', 1);
 
 INSERT IGNORE INTO physical_products (id, name, is_active) VALUES
   (UUID(), 'Home Loan', 1),

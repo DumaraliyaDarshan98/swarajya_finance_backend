@@ -145,7 +145,7 @@ class FamilyDto {
   @IsNotEmpty()
   dateOfBirth: string;
 
-  @IsOptional()
+  @ValidateIf((o) => typeof o.emailId === 'string' && o.emailId.trim() !== '')
   @IsEmail()
   emailId?: string;
 
@@ -157,7 +157,7 @@ class FamilyDto {
   @IsString()
   nationality?: string;
 
-  @IsOptional()
+  @ValidateIf((o) => typeof o.mobile === 'string' && o.mobile.trim() !== '')
   @Matches(/^[0-9]{10}$/, { message: 'mobile must be 10 digits' })
   mobile?: string;
 }
@@ -207,11 +207,13 @@ class PreviousEmploymentDto {
   @IsNotEmpty()
   country: string;
 
-  @IsOptional()
+  @ValidateIf((o) => typeof o.hrMailId === 'string' && o.hrMailId.trim() !== '')
   @IsEmail()
   hrMailId?: string;
 
-  @IsOptional()
+  @ValidateIf(
+    (o) => typeof o.hrContactNo === 'string' && o.hrContactNo.trim() !== '',
+  )
   @Matches(/^[0-9]{10}$/, { message: 'hrContactNo must be 10 digits' })
   hrContactNo?: string;
 }
