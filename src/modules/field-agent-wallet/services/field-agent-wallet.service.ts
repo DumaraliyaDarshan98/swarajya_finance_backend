@@ -237,7 +237,7 @@ export class FieldAgentWalletService {
   async getPayoutSettings(
     user: AuthedUser,
   ): Promise<APIResponseInterface<PayoutSettingsView>> {
-    if (![Role.SUPER_ADMIN, Role.FIELD_AGENT].includes(user.role)) {
+    if (!this.isPlatformAdmin(user) && user.role !== Role.FIELD_AGENT) {
       throw new ForbiddenException('Access denied');
     }
     const row = await this.getOrCreatePayoutSettings();
@@ -253,7 +253,9 @@ export class FieldAgentWalletService {
     user: AuthedUser,
   ): Promise<APIResponseInterface<PayoutSettingsView>> {
     if (!this.isPlatformAdmin(user)) {
-      throw new ForbiddenException('Only super admin can update payout settings');
+      throw new ForbiddenException(
+        'Only platform staff with Field Agent edit access can update payout settings',
+      );
     }
     const row = await this.getOrCreatePayoutSettings();
     row.casePrice = this.roundMoney(dto.casePrice);

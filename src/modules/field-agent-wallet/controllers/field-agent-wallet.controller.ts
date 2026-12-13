@@ -7,24 +7,28 @@ import { ReviewWithdrawalDto } from '../dto/review-withdrawal.dto';
 import { UpdatePayoutSettingsDto } from '../dto/update-payout-settings.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
+import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
+import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 
 type AuthedReq = { user: { role: Role; clientId?: string; sub?: string } };
 
 @Controller('field-agent-wallet')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
 export class FieldAgentWalletController {
   constructor(private readonly service: FieldAgentWalletService) {}
 
   @Get('payout-settings')
-  @Roles(Role.SUPER_ADMIN, Role.FIELD_AGENT)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.FIELD_AGENT)
+  @RequirePermissions('FIELD_AGENT', 'VIEW', 'LIST')
   getPayoutSettings(@Request() req: AuthedReq) {
     return this.service.getPayoutSettings(req.user);
   }
 
   @Put('admin/payout-settings')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('FIELD_AGENT', 'EDIT')
   updatePayoutSettings(@Body() dto: UpdatePayoutSettingsDto, @Request() req: AuthedReq) {
     return this.service.updatePayoutSettings(dto, req.user);
   }
