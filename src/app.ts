@@ -15,8 +15,10 @@ export async function createApp() {
   }
 
   // Exotel StatusCallback posts application/x-www-form-urlencoded — ensure parsers are on.
-  app.use(urlencoded({ extended: true, limit: '2mb' }));
-  app.use(json({ limit: '2mb' }));
+  // Keep body limit high enough for registration/document metadata (multipart files use multer separately).
+  // Previous 2mb caused "request entity too large" on larger requests.
+  app.use(urlencoded({ extended: true, limit: '10mb' }));
+  app.use(json({ limit: '10mb' }));
 
   app.enableCors({
     origin: '*',

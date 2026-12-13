@@ -21,7 +21,8 @@ import { FieldAssistanceService } from '../services/field-assistance.service';
 import { UpsertFieldAssistantDto } from '../dto/field-assistant.dto';
 
 const UPLOAD_DIR = join(process.cwd(), 'uploads', 'users', 'documents');
-const MAX_SIZE = 10 * 1024 * 1024;
+/** Field agent self-registration upload limit */
+const MAX_SIZE = 5 * 1024 * 1024;
 const ALLOWED_MIMES = [
   'application/pdf',
   'image/jpeg',
