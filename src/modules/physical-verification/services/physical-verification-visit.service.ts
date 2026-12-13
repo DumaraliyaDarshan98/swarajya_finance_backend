@@ -22,6 +22,7 @@ import { AdminReviewNoteDto, RejectPhysicalVerificationDto } from '../dto/admin-
 import { SubmitCustomFormAnswersDto } from '../dto/physical-form-template.dto';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { Role } from '../../../common/enums/role.enum';
+import { isPlatformStaff } from '../../../common/utils/platform-staff.util';
 import { User } from '../../user/entities/user.entity';
 import { FieldAssistant } from '../../field-assistance/entities/field-assistant.entity';
 import { ListAgentVisitsQueryDto } from '../dto/list-agent-visits-query.dto';
@@ -173,8 +174,8 @@ export class PhysicalVerificationVisitService {
       };
     }
   > {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can view agent visits');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can view agent visits');
     }
 
     const page = Math.max(1, query.page ?? 1);
@@ -288,8 +289,8 @@ export class PhysicalVerificationVisitService {
     dto: AssignFieldAgentDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can assign field agents');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can assign field agents');
     }
     return this.assignVisitAgentInternal(visitId, dto, user, false);
   }
@@ -377,8 +378,8 @@ export class PhysicalVerificationVisitService {
     dto: SaveVisitFieldAgentSubmissionDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
-    if (![Role.FIELD_AGENT, Role.SUPER_ADMIN].includes(user.role)) {
-      throw new ForbiddenException('Only field agents or super admin can save verification details');
+    if (user.role !== Role.FIELD_AGENT && !isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only field agents or platform staff can save verification details');
     }
 
     const visit = await this.findVisitOwned(visitId, user);
@@ -416,20 +417,20 @@ export class PhysicalVerificationVisitService {
       visit.customFormAnswers = dto.customFormAnswers;
     }
     visit.status =
-      user.role === Role.SUPER_ADMIN && preserveStatus === 'AGENT_SUBMITTED'
+      isPlatformStaff(user.role) && preserveStatus === 'AGENT_SUBMITTED'
         ? 'AGENT_SUBMITTED'
         : 'AGENT_DRAFT';
     const saved = await this.visitRepo.save(visit);
     await this.syncParentFromVisits(visit.physicalVerificationId);
 
-    if (user.role === Role.SUPER_ADMIN) {
+    if (isPlatformStaff(user.role)) {
       const performerName = await this.resolvePerformerName(user.sub);
       const label = visit.addressType === 'RESIDENTIAL' ? 'Residential' : 'Office';
       await this.addLog(
         visit.physicalVerificationId,
         saved.id,
         'AGENT_DRAFT_SAVED',
-        `${performerName ?? 'Super admin'} updated ${label} visit verification details`,
+        `${performerName ?? 'Platform staff'} updated ${label} visit verification details`,
         user.sub,
       );
     }
@@ -588,7 +589,7 @@ export class PhysicalVerificationVisitService {
     await this.ensureParentNotCompleted(visit.physicalVerificationId);
     if (user.role === Role.FIELD_AGENT) {
       this.assertVisitEditable(visit);
-    } else if (user.role !== Role.SUPER_ADMIN) {
+    } else if (!isPlatformStaff(user.role)) {
       throw new ForbiddenException('Not allowed to update agent tracking');
     }
 
@@ -846,8 +847,8 @@ export class PhysicalVerificationVisitService {
     dto: AdminReviewNoteDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can approve visits');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can approve visits');
     }
     const visit = await this.visitRepo.findOne({ where: { id: visitId } });
     if (!visit) throw new NotFoundException('Visit not found');
@@ -879,8 +880,8 @@ export class PhysicalVerificationVisitService {
     dto: RejectPhysicalVerificationDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can reject visits');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can reject visits');
     }
     const visit = await this.visitRepo.findOne({ where: { id: visitId } });
     if (!visit) throw new NotFoundException('Visit not found');
@@ -908,8 +909,8 @@ export class PhysicalVerificationVisitService {
     file: UploadedFileLike | undefined,
     user: AuthedUser,
   ): Promise<APIResponseInterface<{ key: string; url: string }>> {
-    if (![Role.FIELD_AGENT, Role.SUPER_ADMIN].includes(user.role)) {
-      throw new ForbiddenException('Only field agents or super admin can upload verification files');
+    if (user.role !== Role.FIELD_AGENT && !isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only field agents or platform staff can upload verification files');
     }
     if (!file?.buffer?.length) throw new BadRequestException('File is required');
     if (file.size > MAX_FILE_SIZE) throw new BadRequestException('File exceeds maximum size of 10MB');
@@ -967,7 +968,7 @@ export class PhysicalVerificationVisitService {
   private async findParentOwned(id: string, user: AuthedUser): Promise<PhysicalVerification> {
     const record = await this.parentRepo.findOne({ where: { id } });
     if (!record) throw new NotFoundException('Physical verification not found');
-    if (user.role !== Role.SUPER_ADMIN && record.clientId !== user.clientId) {
+    if (!isPlatformStaff(user.role) && record.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client verifications');
     }
     return record;
@@ -986,7 +987,7 @@ export class PhysicalVerificationVisitService {
       where: { id: visit.physicalVerificationId },
     });
     if (!parent) throw new NotFoundException('Parent case not found');
-    if (user.role !== Role.SUPER_ADMIN && parent.clientId !== user.clientId) {
+    if (!isPlatformStaff(user.role) && parent.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client verifications');
     }
     return visit;

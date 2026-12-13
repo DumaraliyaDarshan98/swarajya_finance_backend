@@ -26,6 +26,7 @@ import { UpdateAgentTrackingDto } from '../dto/update-agent-tracking.dto';
 import { AdminReviewNoteDto, RejectPhysicalVerificationDto } from '../dto/admin-review.dto';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { Role } from '../../../common/enums/role.enum';
+import { isPlatformStaff } from '../../../common/utils/platform-staff.util';
 import type {
   PhysicalPartyDetails,
   PhysicalVerificationStatus,
@@ -345,7 +346,7 @@ export class PhysicalVerificationService {
       }
       return record;
     }
-    if (user.role !== Role.SUPER_ADMIN && record.clientId !== user.clientId) {
+    if (!isPlatformStaff(user.role) && record.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client verifications');
     }
     return record;
@@ -399,7 +400,7 @@ export class PhysicalVerificationService {
       qb.andWhere('pv.assigned_field_agent_user_id = :agentUserId', {
         agentUserId: user.sub,
       });
-    } else if (user.role === Role.SUPER_ADMIN) {
+    } else if (isPlatformStaff(user.role)) {
       qb.leftJoinAndSelect('pv.client', 'client');
       if (query.clientId?.trim()) {
         qb.andWhere('pv.client_id = :filterClientId', {
@@ -520,7 +521,7 @@ export class PhysicalVerificationService {
         throw new ForbiddenException('Field agent identity missing');
       }
       qb.where('pv.assigned_field_agent_user_id = :agentUserId', { agentUserId: user.sub });
-    } else if (user.role === Role.SUPER_ADMIN) {
+    } else if (isPlatformStaff(user.role)) {
       const scoped = clientIdFilter?.trim();
       if (scoped) {
         qb.where('pv.client_id = :clientId', { clientId: scoped });
@@ -561,13 +562,24 @@ export class PhysicalVerificationService {
     dto: UpsertPhysicalVerificationDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerification>> {
-    if (!user.clientId) {
-      throw new ForbiddenException('Client context missing');
+    let clientId: string;
+    if (isPlatformStaff(user.role)) {
+      const resolved =
+        user.clientId || (dto as { clientId?: string }).clientId?.trim();
+      if (!resolved) {
+        throw new BadRequestException('Client is required');
+      }
+      clientId = resolved;
+    } else {
+      if (!user.clientId) {
+        throw new ForbiddenException('Client context missing');
+      }
+      clientId = user.clientId;
     }
 
     const entity = this.repo.create({
-      clientId: user.clientId,
-      client: { id: user.clientId } as any,
+      clientId,
+      client: { id: clientId } as any,
       ...this.mapDtoToFields(dto),
       status: 'DRAFT',
       reportPayload: null,
@@ -600,7 +612,7 @@ export class PhysicalVerificationService {
       visits,
       requestNumber: record.agreementNumber,
     };
-    if (user.role === Role.SUPER_ADMIN) {
+    if (isPlatformStaff(user.role)) {
       const withClient = await this.repo.findOne({
         where: { id: record.id },
         relations: ['client', 'visits'],
@@ -626,8 +638,8 @@ export class PhysicalVerificationService {
     id: string,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalLog[]>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can view activity logs');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can view activity logs');
     }
     await this.findOwned(id, user);
     const logs = await this.logRepo.find({
@@ -652,7 +664,7 @@ export class PhysicalVerificationService {
     }
     // Priority is Super Admin only — ignore client-sent priority on general PATCH.
     const dtoForMap =
-      user.role === Role.SUPER_ADMIN ? dto : { ...dto, priority: undefined };
+      isPlatformStaff(user.role) ? dto : { ...dto, priority: undefined };
     Object.assign(record, this.mapDtoToFields(dtoForMap, record));
     this.syncSearchFields(record);
     const saved = await this.repo.save(record);
@@ -707,8 +719,8 @@ export class PhysicalVerificationService {
     dto: AssignFieldAgentDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerification>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can assign field agents');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can assign field agents');
     }
 
     const record = await this.repo.findOne({ where: { id } });
@@ -800,8 +812,8 @@ export class PhysicalVerificationService {
     file: UploadedFileLike | undefined,
     user: AuthedUser,
   ): Promise<APIResponseInterface<{ key: string; url: string }>> {
-    if (![Role.FIELD_AGENT, Role.SUPER_ADMIN].includes(user.role)) {
-      throw new ForbiddenException('Only field agents or super admin can upload verification files');
+    if (user.role !== Role.FIELD_AGENT && !isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only field agents or platform staff can upload verification files');
     }
     if (!file?.buffer?.length) {
       throw new BadRequestException('File is required');
@@ -814,9 +826,9 @@ export class PhysicalVerificationService {
     }
 
     const record =
-      user.role === Role.SUPER_ADMIN
-        ? await this.findRecordForAdminEdit(id)
-        : await this.findOwned(id, user);
+      user.role === Role.FIELD_AGENT
+        ? await this.findOwned(id, user)
+        : await this.findRecordForAdminEdit(id);
     if (user.role === Role.FIELD_AGENT) {
       await this.assertFieldAgentEditable(record);
     }
@@ -839,14 +851,14 @@ export class PhysicalVerificationService {
     dto: SaveFieldAgentSubmissionDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerification>> {
-    if (![Role.FIELD_AGENT, Role.SUPER_ADMIN].includes(user.role)) {
-      throw new ForbiddenException('Only field agents or super admin can save verification details');
+    if (user.role !== Role.FIELD_AGENT && !isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only field agents or platform staff can save verification details');
     }
 
     const record =
-      user.role === Role.SUPER_ADMIN
-        ? await this.findRecordForAdminEdit(id)
-        : await this.findOwned(id, user);
+      user.role === Role.FIELD_AGENT
+        ? await this.findOwned(id, user)
+        : await this.findRecordForAdminEdit(id);
 
     if (user.role === Role.FIELD_AGENT) {
       await this.assertFieldAgentEditable(record);
@@ -938,7 +950,7 @@ export class PhysicalVerificationService {
 
     if (user.role === Role.FIELD_AGENT) {
       await this.assertFieldAgentEditable(record);
-    } else if (user.role !== Role.SUPER_ADMIN) {
+    } else if (!isPlatformStaff(user.role)) {
       throw new ForbiddenException('Not allowed to update agent tracking');
     }
 
@@ -1038,8 +1050,8 @@ export class PhysicalVerificationService {
     dto: AdminReviewNoteDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerification>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can approve verifications');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can approve verifications');
     }
 
     const record = await this.repo.findOne({ where: { id } });
@@ -1077,8 +1089,8 @@ export class PhysicalVerificationService {
     dto: RejectPhysicalVerificationDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerification>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can reject verifications');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can reject verifications');
     }
 
     const record = await this.repo.findOne({ where: { id } });
@@ -1159,8 +1171,8 @@ export class PhysicalVerificationService {
     id: string,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerification>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can complete and generate report');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can complete and generate report');
     }
 
     const record = await this.repo.findOne({ where: { id } });
@@ -1200,8 +1212,8 @@ export class PhysicalVerificationService {
     dto: UpdatePhysicalPriorityDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerification>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can update priority');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can update priority');
     }
     const record = await this.repo.findOne({ where: { id } });
     if (!record) throw new NotFoundException('Physical verification not found');
@@ -1229,8 +1241,8 @@ export class PhysicalVerificationService {
     dto: UpdatePhysicalCaseStatusDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<PhysicalVerification>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can update case status');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can update case status');
     }
     const record = await this.repo.findOne({ where: { id } });
     if (!record) throw new NotFoundException('Physical verification not found');
@@ -1261,8 +1273,8 @@ export class PhysicalVerificationService {
   }
 
   async delete(id: string, user: AuthedUser): Promise<APIResponseInterface<null>> {
-    if (user.role !== Role.SUPER_ADMIN) {
-      throw new ForbiddenException('Only super admin can delete verifications');
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can delete verifications');
     }
     const record = await this.repo.findOne({ where: { id } });
     if (!record) {

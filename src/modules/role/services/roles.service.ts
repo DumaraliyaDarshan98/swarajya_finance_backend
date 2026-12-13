@@ -3,6 +3,7 @@ import {
   HttpStatus,
   NotFoundException,
   ForbiddenException,
+  ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -10,6 +11,7 @@ import { Role } from '../entities/role.entity';
 import { RolePermission } from '../entities/role-permission.entity';
 import { AppModule } from '../../module/entities/app-module.entity';
 import { Client } from '../../client/entities/client.entity';
+import { User } from '../../user/entities/user.entity';
 import { Permission } from '../../../common/enums/permission.enum';
 import { CreateRoleDto } from '../dto/create-role.dto';
 import { UpdateRoleDto } from '../dto/update-role.dto';
@@ -30,6 +32,7 @@ export class RolesService {
     private rolePermissionRepo: Repository<RolePermission>,
     @InjectRepository(AppModule) private moduleRepo: Repository<AppModule>,
     @InjectRepository(Client) private clientRepo: Repository<Client>,
+    @InjectRepository(User) private userRepo: Repository<User>,
   ) {}
 
   private isPlatformAdmin(role: string): boolean {
@@ -254,6 +257,18 @@ export class RolesService {
     });
     if (!role) throw new NotFoundException('Role not found');
     this.assertRoleClientAccess(user, role);
+
+    const assignedUsers = await this.userRepo.count({
+      where: { customRoleId: id },
+    });
+    if (assignedUsers > 0) {
+      throw new ConflictException(
+        assignedUsers === 1
+          ? 'This role is assigned to a user, so it cannot be deleted. Please reassign the user first.'
+          : `This role is assigned to ${assignedUsers} users, so it cannot be deleted. Please reassign those users first.`,
+      );
+    }
+
     await this.roleRepo.remove(role);
     return {
       code: HttpStatus.OK,

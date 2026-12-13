@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   HttpStatus,
   Injectable,
@@ -12,6 +13,7 @@ import { UpsertDigitalVerificationDto } from '../dto/upsert-digital-verification
 import { ListDigitalVerificationQueryDto } from '../dto/list-digital-verification-query.dto';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { Role } from '../../../common/enums/role.enum';
+import { isPlatformStaff } from '../../../common/utils/platform-staff.util';
 import type { DigitalVerificationStatus } from '../interfaces/scrape-payload.interface';
 import { normalizeDomain } from '../helpers/business-verification.helper';
 import { VerificationEnrichmentService } from '../../verification-enrichment/services/verification-enrichment.service';
@@ -84,7 +86,7 @@ export class DigitalVerificationService {
     if (!record) {
       throw new NotFoundException('Digital verification not found');
     }
-    if (user.role !== Role.SUPER_ADMIN && record.clientId !== user.clientId) {
+    if (!isPlatformStaff(user.role) && record.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client verifications');
     }
     return record;
@@ -106,7 +108,7 @@ export class DigitalVerificationService {
       .skip(skip)
       .take(limit);
 
-    if (user.role === Role.SUPER_ADMIN) {
+    if (isPlatformStaff(user.role)) {
       qb.leftJoinAndSelect('dv.client', 'client');
       if (query.clientId?.trim()) {
         qb.andWhere('dv.client_id = :filterClientId', {
@@ -153,10 +155,9 @@ export class DigitalVerificationService {
       failed: number;
     }>
   > {
-    const scopedClientId =
-      user.role === Role.SUPER_ADMIN
-        ? clientIdFilter?.trim() || undefined
-        : user.clientId;
+    const scopedClientId = isPlatformStaff(user.role)
+      ? clientIdFilter?.trim() || undefined
+      : user.clientId;
 
     const baseQb = this.repo.createQueryBuilder('dv');
     if (scopedClientId) {
@@ -195,13 +196,24 @@ export class DigitalVerificationService {
     dto: UpsertDigitalVerificationDto,
     user: AuthedUser,
   ): Promise<APIResponseInterface<DigitalVerification>> {
-    if (!user.clientId) {
-      throw new ForbiddenException('Client context missing');
+    let clientId: string;
+    if (isPlatformStaff(user.role)) {
+      const resolved =
+        user.clientId || (dto as { clientId?: string }).clientId?.trim();
+      if (!resolved) {
+        throw new BadRequestException('Client is required');
+      }
+      clientId = resolved;
+    } else {
+      if (!user.clientId) {
+        throw new ForbiddenException('Client context missing');
+      }
+      clientId = user.clientId;
     }
 
     const entity = this.repo.create({
-      clientId: user.clientId,
-      client: { id: user.clientId } as any,
+      clientId,
+      client: { id: clientId } as any,
       ...this.mapDtoToFields(dto),
       status: 'DRAFT',
       scrapePayload: null,
@@ -221,7 +233,7 @@ export class DigitalVerificationService {
     user: AuthedUser,
   ): Promise<APIResponseInterface<DigitalVerification>> {
     const record = await this.findOwned(id, user);
-    if (user.role === Role.SUPER_ADMIN) {
+    if (isPlatformStaff(user.role)) {
       const withClient = await this.repo.findOne({
         where: { id: record.id },
         relations: ['client'],

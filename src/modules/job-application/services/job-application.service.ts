@@ -121,12 +121,14 @@ export class JobApplicationService {
       throw new BadRequestException('Resume file is required');
     }
 
+    // One email = one application (any position). Block duplicates.
     const existingApplication = await this.repo.findOne({
-      where: { email, hiringPositionId },
+      where: { email },
+      order: { createdAt: 'DESC' },
     });
     if (existingApplication) {
       throw new BadRequestException(
-        'You have already applied for this position with this email',
+        'An application with this email already exists. Please contact the hiring team or wait until you receive a response.',
       );
     }
 

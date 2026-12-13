@@ -16,45 +16,47 @@ import { UpdateRoleDto } from '../dto/update-role.dto';
 import { ListRolesQueryDto } from '../dto/list-roles-query.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
+import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
+import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 
 @Controller('roles')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
 export class RolesController {
   constructor(private service: RolesService) {}
 
   @Post()
-  @UseGuards(RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('ROLE_MANAGEMENT', 'ADD')
   create(@Body() dto: CreateRoleDto, @Request() req: any) {
     return this.service.create(dto, req.user);
   }
 
   @Get('modules')
-  @UseGuards(RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('ROLE_MANAGEMENT', 'VIEW', 'LIST')
   getModules(@Request() req: any) {
     return this.service.getModules(req.user);
   }
 
   @Get()
-  @UseGuards(RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('ROLE_MANAGEMENT', 'VIEW', 'LIST')
   list(@Query() query: ListRolesQueryDto, @Request() req: any) {
     return this.service.findAll(query, req.user);
   }
 
   @Get(':id')
-  @UseGuards(RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('ROLE_MANAGEMENT', 'VIEW', 'LIST')
   getById(@Param('id') id: string, @Request() req: any) {
     return this.service.findOne(id, req.user);
   }
 
   @Patch(':id')
-  @UseGuards(RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('ROLE_MANAGEMENT', 'EDIT')
   update(
     @Param('id') id: string,
     @Body() dto: UpdateRoleDto,
@@ -64,8 +66,8 @@ export class RolesController {
   }
 
   @Delete(':id')
-  @UseGuards(RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('ROLE_MANAGEMENT', 'DELETE')
   remove(@Param('id') id: string, @Request() req: any) {
     return this.service.remove(id, req.user);
   }

@@ -32,15 +32,17 @@ export class ClientsController {
   }
 
   @Post()
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.SUPER_ADMIN)
+  @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('CLIENT_MANAGEMENT', 'ADD')
   create(@Body() dto: CreateClientDto) {
     return this.service.createClient(dto);
   }
 
   @Get()
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  // @Roles(Role.SUPER_ADMIN)
+  @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('CLIENT_MANAGEMENT', 'VIEW', 'LIST')
   list(@Query() query: ListClientsQueryDto, @Request() req: any) {
     return this.service.findAll(query, req.user);
   }
@@ -54,15 +56,17 @@ export class ClientsController {
   }
 
   @Get(':id')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN)
+  @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN)
+  @RequirePermissions('CLIENT_MANAGEMENT', 'VIEW', 'LIST')
   getById(@Param('id') id: string, @Request() req: any) {
     return this.service.findOne(id, req.user);
   }
 
   @Patch(':id')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN)
+  @RequirePermissions('CLIENT_MANAGEMENT', 'EDIT')
   update(
     @Param('id') id: string,
     @Body() dto: UpdateClientDto,

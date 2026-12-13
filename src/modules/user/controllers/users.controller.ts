@@ -17,7 +17,9 @@ import { CreateClientUserDto } from '../dto/create-client-user.dto';
 import { UpdateInternalUserDto } from '../dto/update-internal-user.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
+import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
+import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 
 @Controller('users')
@@ -32,7 +34,9 @@ export class UsersController {
   }
 
   @Post()
-  @Roles(Role.SUPER_ADMIN)
+  @UseGuards(PermissionsGuard)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('INTERNAL_USER_MANAGEMENT', 'ADD')
   createInternalUser(@Body() dto: CreateInternalUserDto) {
     return this.service.createInternalUser(dto);
   }
@@ -59,6 +63,8 @@ export class UsersController {
   }
 
   @Patch(':id')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('INTERNAL_USER_MANAGEMENT', 'EDIT')
   updateInternalUser(
     @Param('id') id: string,
     @Body() dto: UpdateInternalUserDto,
@@ -68,7 +74,9 @@ export class UsersController {
   }
 
   @Delete(':id')
-  @Roles(Role.SUPER_ADMIN)
+  @UseGuards(PermissionsGuard)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('INTERNAL_USER_MANAGEMENT', 'DELETE')
   deleteInternalUser(@Param('id') id: string) {
     return this.service.deleteById(id);
   }

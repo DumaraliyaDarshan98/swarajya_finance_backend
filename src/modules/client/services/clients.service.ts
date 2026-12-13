@@ -22,7 +22,7 @@ import { ClientSettings } from '../interfaces/client-settings.interface';
 
 const DEFAULT_CLIENT_SETTINGS: ClientSettings = {
   digitalFlow: false,
-  physical: true,
+  physical: false,
   ocr: false,
   triangulation: false,
   maxUsers: null,

@@ -23,6 +23,7 @@ import { detectForensicFileCategory } from '../../forensic-checks/utils/detect-f
 import { VerificationEnrichmentService } from '../../verification-enrichment/services/verification-enrichment.service';
 import { scrapeInputFromExtractedDocs } from '../../verification-enrichment/helpers/extract-scrape-input.helper';
 import { Role } from '../../../common/enums/role.enum';
+import { isPlatformStaff } from '../../../common/utils/platform-staff.util';
 import type {
   OcrCaseForensicSummary,
   OcrDocumentEntry,
@@ -295,7 +296,7 @@ export class OcrVerificationService {
     if (!record) {
       throw new NotFoundException('OCR verification not found');
     }
-    if (user.role !== Role.SUPER_ADMIN && record.clientId !== user.clientId) {
+    if (!isPlatformStaff(user.role) && record.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client OCR verifications');
     }
     return record;
@@ -516,7 +517,7 @@ export class OcrVerificationService {
       .skip(skip)
       .take(limit);
 
-    if (user.role === Role.SUPER_ADMIN) {
+    if (isPlatformStaff(user.role)) {
       qb.leftJoinAndSelect('ov.client', 'client');
       if (query.clientId?.trim()) {
         qb.andWhere('ov.client_id = :filterClientId', {
@@ -557,10 +558,9 @@ export class OcrVerificationService {
       failed: number;
     }>
   > {
-    const scopedClientId =
-      user.role === Role.SUPER_ADMIN
-        ? clientIdFilter?.trim() || undefined
-        : user.clientId;
+    const scopedClientId = isPlatformStaff(user.role)
+      ? clientIdFilter?.trim() || undefined
+      : user.clientId;
 
     const baseQb = this.repo.createQueryBuilder('ov');
     if (scopedClientId) {
@@ -595,14 +595,27 @@ export class OcrVerificationService {
     };
   }
 
-  async create(user: AuthedUser): Promise<APIResponseInterface<OcrVerification>> {
-    if (!user.clientId) {
-      throw new ForbiddenException('Client context missing');
+  async create(
+    user: AuthedUser,
+    clientIdOverride?: string,
+  ): Promise<APIResponseInterface<OcrVerification>> {
+    let clientId: string;
+    if (isPlatformStaff(user.role)) {
+      const resolved = user.clientId || clientIdOverride?.trim();
+      if (!resolved) {
+        throw new BadRequestException('Client is required');
+      }
+      clientId = resolved;
+    } else {
+      if (!user.clientId) {
+        throw new ForbiddenException('Client context missing');
+      }
+      clientId = user.clientId;
     }
 
     const entity = this.repo.create({
-      clientId: user.clientId,
-      client: { id: user.clientId } as any,
+      clientId,
+      client: { id: clientId } as any,
       documentsPayload: this.defaultPayload(),
       status: 'DRAFT',
       reportGeneratedAt: null,
@@ -618,7 +631,7 @@ export class OcrVerificationService {
 
   async getById(id: string, user: AuthedUser): Promise<APIResponseInterface<OcrVerification>> {
     const record = await this.findOwned(id, user);
-    if (user.role === Role.SUPER_ADMIN) {
+    if (isPlatformStaff(user.role)) {
       const withClient = await this.repo.findOne({
         where: { id: record.id },
         relations: ['client'],

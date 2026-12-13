@@ -54,7 +54,7 @@ export class PhysicalVerificationController {
   ) {}
 
   @Post('extract-preview')
-  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
   @RequirePermissions('VERIFICATION', 'ADD')
   @UseInterceptors(
     FileInterceptor('file', {
@@ -77,7 +77,7 @@ export class PhysicalVerificationController {
   }
 
   @Post('create-from-extract')
-  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
   @RequirePermissions('VERIFICATION', 'ADD')
   createFromExtract(
     @Body()
@@ -103,7 +103,7 @@ export class PhysicalVerificationController {
   }
 
   @Get('admin/agent-visits')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   listAgentVisits(@Query() query: ListAgentVisitsQueryDto, @Request() req: AuthedReq) {
     return this.visitService.listAgentVisitsForAdmin(query, req.user);
   }
@@ -130,7 +130,7 @@ export class PhysicalVerificationController {
   }
 
   @Post('visits/:visitId/assign-agent')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   assignVisitAgent(
     @Param('visitId') visitId: string,
     @Body() dto: AssignFieldAgentDto,
@@ -160,7 +160,7 @@ export class PhysicalVerificationController {
   }
 
   @Patch('visits/:visitId/agent-tracking')
-  @Roles(Role.FIELD_AGENT, Role.SUPER_ADMIN)
+  @Roles(Role.FIELD_AGENT, Role.SUPER_ADMIN, Role.INTERNAL_USER)
   updateVisitAgentTracking(
     @Param('visitId') visitId: string,
     @Body() dto: UpdateAgentTrackingDto,
@@ -223,7 +223,7 @@ export class PhysicalVerificationController {
   }
 
   @Post('visits/:visitId/approve')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   approveVisit(
     @Param('visitId') visitId: string,
     @Body() dto: AdminReviewNoteDto,
@@ -233,7 +233,7 @@ export class PhysicalVerificationController {
   }
 
   @Post('visits/:visitId/reject')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   rejectVisit(
     @Param('visitId') visitId: string,
     @Body() dto: RejectPhysicalVerificationDto,
@@ -246,14 +246,14 @@ export class PhysicalVerificationController {
   // so Angular <img src> on :4200 can load backend files on :3200 without JWT.
 
   @Post()
-  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
   @RequirePermissions('VERIFICATION', 'ADD')
   create(@Body() dto: UpsertPhysicalVerificationDto, @Request() req: AuthedReq) {
     return this.service.create(dto, req.user);
   }
 
   @Get(':id/logs')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   getLogs(@Param('id') id: string, @Request() req: AuthedReq) {
     return this.service.getLogs(id, req.user);
   }
@@ -270,7 +270,7 @@ export class PhysicalVerificationController {
   }
 
   @Patch(':id')
-  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
   @RequirePermissions('VERIFICATION', 'EDIT')
   update(
     @Param('id') id: string,
@@ -281,7 +281,7 @@ export class PhysicalVerificationController {
   }
 
   @Patch(':id/priority')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   updatePriority(
     @Param('id') id: string,
     @Body() dto: UpdatePhysicalPriorityDto,
@@ -291,7 +291,7 @@ export class PhysicalVerificationController {
   }
 
   @Patch(':id/case-status')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   updateCaseStatus(
     @Param('id') id: string,
     @Body() dto: UpdatePhysicalCaseStatusDto,
@@ -301,21 +301,21 @@ export class PhysicalVerificationController {
   }
 
   @Post(':id/submit-and-assign')
-  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
   @RequirePermissions('VERIFICATION', 'EDIT', 'ADD')
   submitAndAssign(@Param('id') id: string, @Request() req: AuthedReq) {
     return this.service.submitAndAutoAssign(id, req.user);
   }
 
   @Post(':id/submit')
-  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
   @RequirePermissions('VERIFICATION', 'EDIT', 'ADD')
   submit(@Param('id') id: string, @Request() req: AuthedReq) {
     return this.service.submit(id, req.user);
   }
 
   @Post(':id/assign-agent')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   assignAgent(
     @Param('id') id: string,
     @Body() dto: AssignFieldAgentDto,
@@ -335,7 +335,7 @@ export class PhysicalVerificationController {
   }
 
   @Patch(':id/agent-tracking')
-  @Roles(Role.FIELD_AGENT, Role.SUPER_ADMIN)
+  @Roles(Role.FIELD_AGENT, Role.SUPER_ADMIN, Role.INTERNAL_USER)
   updateAgentTracking(
     @Param('id') id: string,
     @Body() dto: UpdateAgentTrackingDto,
@@ -375,7 +375,7 @@ export class PhysicalVerificationController {
   }
 
   @Post(':id/approve')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   approve(
     @Param('id') id: string,
     @Body() dto: AdminReviewNoteDto,
@@ -385,7 +385,7 @@ export class PhysicalVerificationController {
   }
 
   @Post(':id/reject')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   reject(
     @Param('id') id: string,
     @Body() dto: RejectPhysicalVerificationDto,
@@ -395,19 +395,19 @@ export class PhysicalVerificationController {
   }
 
   @Post(':id/complete')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   complete(@Param('id') id: string, @Request() req: AuthedReq) {
     return this.service.complete(id, req.user);
   }
 
   @Post(':id/recall')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   recall(@Param('id') id: string, @Request() req: AuthedReq) {
     return this.telephonyService.recall(id, req.user);
   }
 
   @Delete(':id')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   @RequirePermissions('VERIFICATION', 'DELETE')
   delete(@Param('id') id: string, @Request() req: AuthedReq) {
     return this.service.delete(id, req.user);

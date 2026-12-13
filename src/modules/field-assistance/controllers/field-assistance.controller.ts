@@ -12,7 +12,9 @@ import {
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
+import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
+import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 import { FieldAssistanceService } from '../services/field-assistance.service';
 import { ListFieldAssistantsQueryDto } from '../dto/list-field-assistants-query.dto';
@@ -20,8 +22,8 @@ import { UpsertFieldAssistantDto } from '../dto/field-assistant.dto';
 import { UpdateFieldAssistantInsuranceDto } from '../dto/update-field-assistant-insurance.dto';
 
 @Controller('field-assistants')
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.SUPER_ADMIN)
+@UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+@Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
 export class FieldAssistanceController {
   constructor(private readonly service: FieldAssistanceService) {}
 
@@ -32,6 +34,7 @@ export class FieldAssistanceController {
    * - Creates nested records in separate tables (addresses, banks, education, etc.)
    */
   @Post()
+  @RequirePermissions('FIELD_AGENT', 'ADD')
   create(@Body() dto: UpsertFieldAssistantDto, @Request() req: any) {
     return this.service.create(dto, req.user?.sub);
   }
@@ -47,12 +50,14 @@ export class FieldAssistanceController {
    * - sortOrder: ASC | DESC
    */
   @Get()
+  @RequirePermissions('FIELD_AGENT', 'VIEW', 'LIST')
   list(@Query() query: ListFieldAssistantsQueryDto) {
     return this.service.list(query);
   }
 
   /** Get Field Assistant with all nested details */
   @Get(':id')
+  @RequirePermissions('FIELD_AGENT', 'VIEW', 'LIST')
   getById(@Param('id') id: string) {
     return this.service.getById(id);
   }
@@ -62,6 +67,7 @@ export class FieldAssistanceController {
    * Replaces nested details using cascade + orphan delete.
    */
   @Patch(':id')
+  @RequirePermissions('FIELD_AGENT', 'EDIT')
   update(
     @Param('id') id: string,
     @Body() dto: UpsertFieldAssistantDto,
@@ -72,6 +78,7 @@ export class FieldAssistanceController {
 
   /** Save insurance details from agent view page */
   @Patch(':id/insurance')
+  @RequirePermissions('FIELD_AGENT', 'EDIT')
   updateInsurance(
     @Param('id') id: string,
     @Body() dto: UpdateFieldAssistantInsuranceDto,
@@ -82,12 +89,14 @@ export class FieldAssistanceController {
 
   /** Delete Field Assistant */
   @Delete(':id')
+  @RequirePermissions('FIELD_AGENT', 'DELETE')
   delete(@Param('id') id: string) {
     return this.service.delete(id);
   }
 
   /** Update status quickly from listing page */
   @Patch(':id/status')
+  @RequirePermissions('FIELD_AGENT', 'EDIT')
   updateStatus(
     @Param('id') id: string,
     @Body() body: { status: 'Active' | 'Inactive' | 'Pending' },
@@ -96,4 +105,3 @@ export class FieldAssistanceController {
     return this.service.updateStatus(id, body.status, req.user?.sub);
   }
 }
-

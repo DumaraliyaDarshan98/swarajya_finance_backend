@@ -4,11 +4,14 @@ import { Role } from './entities/role.entity';
 import { RolePermission } from './entities/role-permission.entity';
 import { AppModule } from '../module/entities/app-module.entity';
 import { Client } from '../client/entities/client.entity';
+import { User } from '../user/entities/user.entity';
 import { RolesService } from './services/roles.service';
 import { RolesController } from './controllers/roles.controller';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Role, RolePermission, AppModule, Client])],
+  imports: [
+    TypeOrmModule.forFeature([Role, RolePermission, AppModule, Client, User]),
+  ],
   providers: [RolesService],
   controllers: [RolesController],
   exports: [RolesService],

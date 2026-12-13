@@ -13,7 +13,9 @@ import {
 import { TrainingService } from '../services/training.service';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
+import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
+import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 import {
   CreateTrainingDto,
@@ -25,60 +27,69 @@ import {
 } from '../dto/training.dto';
 
 @Controller('admin/trainings')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
 export class TrainingAdminController {
   constructor(private readonly trainingService: TrainingService) {}
 
   @Post()
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'ADD')
   create(@Body() dto: CreateTrainingDto) {
     return this.trainingService.create(dto);
   }
 
   @Get()
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
   list(@Query('role') role?: string) {
     return this.trainingService.list(role);
   }
 
   @Get('reset-config')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
   getResetConfig() {
     return this.trainingService.getResetDuration();
   }
 
   @Put('reset-config')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'EDIT')
   updateResetConfig(@Body() dto: UpdateTrainingResetConfigDto) {
     return this.trainingService.updateResetDuration(Number(dto.durationDays));
   }
 
   @Get('certificates/by-client/:clientId')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
   certificatesByClient(@Param('clientId') clientId: string) {
     return this.trainingService.getCertificatesByClient(clientId);
   }
 
   @Get('certificates/by-field-agent/:fieldAssistantId')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
   certificatesByFieldAgent(@Param('fieldAssistantId') fieldAssistantId: string) {
     return this.trainingService.getCertificatesByFieldAssistant(fieldAssistantId);
   }
 
   @Get(':id/questions')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
   listQuestions(@Param('id') id: string) {
     return this.trainingService.listQuestions(id);
   }
 
   @Post(':id/questions')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'ADD')
   createQuestion(@Param('id') id: string, @Body() dto: CreateTrainingQuestionDto) {
     return this.trainingService.createQuestion(id, dto);
   }
 
   @Put(':id/questions/:questionId')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'EDIT')
   updateQuestion(
     @Param('id') id: string,
     @Param('questionId') questionId: string,
@@ -88,7 +99,8 @@ export class TrainingAdminController {
   }
 
   @Delete(':id/questions/:questionId')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'DELETE')
   deleteQuestion(
     @Param('id') id: string,
     @Param('questionId') questionId: string,
@@ -98,18 +110,21 @@ export class TrainingAdminController {
 
   @Get(':id')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
   findOne(@Param('id') id: string) {
     return this.trainingService.findOne(id);
   }
 
   @Put(':id')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'EDIT')
   update(@Param('id') id: string, @Body() dto: UpdateTrainingDto) {
     return this.trainingService.update(id, dto);
   }
 
   @Patch(':id/status')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'EDIT')
   changeStatus(
     @Param('id') id: string,
     @Body() dto: UpdateTrainingStatusDto,
@@ -118,7 +133,8 @@ export class TrainingAdminController {
   }
 
   @Delete(':id')
-  @Roles(Role.SUPER_ADMIN)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'DELETE')
   remove(@Param('id') id: string) {
     return this.trainingService.remove(id);
   }

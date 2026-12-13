@@ -198,10 +198,17 @@ export class UsersService {
     return { user: saved, plainPassword };
   }
 
-  async deleteById(id: string): Promise<void> {
+  async deleteById(id: string): Promise<APIResponseInterface<{ id: string }>> {
     const user = await this.repo.findOne({ where: { id } });
-    if (!user) return;
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
     await this.repo.delete(id);
+    return {
+      code: HttpStatus.OK,
+      message: 'User successfully deleted',
+      data: { id },
+    };
   }
 
   async updateFieldAgentLogin(

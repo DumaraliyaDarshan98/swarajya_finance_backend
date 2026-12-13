@@ -83,8 +83,8 @@ export class OcrVerificationController {
 
   @Post()
   @RequirePermissions('VERIFICATION', 'ADD')
-  create(@Request() req: AuthedReq) {
-    return this.service.create(req.user);
+  create(@Request() req: AuthedReq, @Query('clientId') clientId?: string) {
+    return this.service.create(req.user, clientId);
   }
 
   @Get('documents/view/:filename')
