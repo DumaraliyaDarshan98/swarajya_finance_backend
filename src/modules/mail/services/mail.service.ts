@@ -217,6 +217,89 @@ export class MailService implements OnModuleInit {
     );
   }
 
+  /**
+   * Notify field agent when listing/admin changes status (Active / Inactive / Pending).
+   * Approval-with-new-credentials still uses sendFieldAgentCredentials.
+   */
+  async sendFieldAgentStatusChanged(params: {
+    email: string;
+    name: string;
+    fieldAgentId?: string | null;
+    status: 'Active' | 'Inactive' | 'Pending';
+    previousStatus?: string | null;
+  }) {
+    const status = params.status;
+    const contentByStatus: Record<
+      'Active' | 'Inactive' | 'Pending',
+      {
+        subject: string;
+        title: string;
+        message: string;
+        statusLabel: string;
+        showLoginCta: boolean;
+        footerNote: string;
+        preheader: string;
+      }
+    > = {
+      Active: {
+        subject: 'Your Swarajya RAC field agent account is Active',
+        title: 'Field agent account activated',
+        message:
+          'Your field agent account status has been set to Active. You can sign in to the portal and continue assigned work.',
+        statusLabel: 'Active',
+        showLoginCta: true,
+        footerNote:
+          'If you cannot sign in, contact support using the details below.',
+        preheader: 'Your field agent account is now Active',
+      },
+      Inactive: {
+        subject:
+          params.previousStatus === 'Pending'
+            ? 'Your Swarajya RAC field agent application update'
+            : 'Your Swarajya RAC field agent account is Inactive',
+        title:
+          params.previousStatus === 'Pending'
+            ? 'Field agent application not approved'
+            : 'Field agent account deactivated',
+        message:
+          params.previousStatus === 'Pending'
+            ? 'Thank you for applying. After review, your field agent application was not approved at this time. Your account status is Inactive.'
+            : 'Your field agent account has been set to Inactive. Portal access is paused until the account is activated again.',
+        statusLabel: 'Inactive',
+        showLoginCta: false,
+        footerNote:
+          'For questions about this change, contact support using the details below.',
+        preheader:
+          params.previousStatus === 'Pending'
+            ? 'Your field agent application was not approved'
+            : 'Your field agent account is Inactive',
+      },
+      Pending: {
+        subject: 'Your Swarajya RAC field agent account is Pending',
+        title: 'Field agent account under review',
+        message:
+          'Your field agent account status has been set to Pending. Our team will review your profile and notify you when a decision is made.',
+        statusLabel: 'Pending',
+        showLoginCta: false,
+        footerNote:
+          'You will receive another email when your status changes.',
+        preheader: 'Your field agent account is Pending review',
+      },
+    };
+
+    const content = contentByStatus[status];
+    return this.sendMail(params.email, content.subject, 'field-agent-status-changed', {
+      name: params.name,
+      fieldAgentId: params.fieldAgentId || '',
+      title: content.title,
+      message: content.message,
+      statusLabel: content.statusLabel,
+      showLoginCta: content.showLoginCta,
+      footerNote: content.footerNote,
+      preheader: content.preheader,
+    });
+  }
+
   async sendFieldAgentWithdrawalApproved(params: {
     email: string;
     name: string;

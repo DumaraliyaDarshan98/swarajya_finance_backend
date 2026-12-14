@@ -3,6 +3,7 @@ import {
   ConflictException,
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -100,6 +101,8 @@ export interface FieldAgentOnboardingPayload {
 
 @Injectable()
 export class FieldAssistanceService {
+  private readonly logger = new Logger(FieldAssistanceService.name);
+
   constructor(
     @InjectRepository(FieldAssistant)
     private readonly repo: Repository<FieldAssistant>,
@@ -853,7 +856,9 @@ export class FieldAssistanceService {
   }
 
   /**
-   * Update status (Active/Inactive) for listing quick action.
+   * Update status (Active/Inactive/Pending) for listing quick action.
+   * Sends status email to the field agent (office or personal email).
+   * Pending/Inactive → Active without a login still provisions credentials mail.
    */
   async updateStatus(
     id: string,
@@ -863,39 +868,80 @@ export class FieldAssistanceService {
     const fa = await this.repo.findOne({ where: { id } });
     if (!fa) throw new NotFoundException('Field assistant not found');
 
-    if (fa.status === 'Pending' && status === 'Active') {
-      fa.status = 'Active';
-      fa.updatedBy = userId ?? fa.updatedBy ?? null;
-      let saved = await this.repo.save(fa);
-      if (!saved.userId) {
-        saved = await this.provisionLoginAccountFromEntity(saved, true);
-      }
+    const previousStatus = fa.status;
+    if (previousStatus === status) {
       return {
         code: HttpStatus.OK,
-        message: 'Field agent approved successfully. Login credentials have been emailed.',
-        data: saved,
-      };
-    }
-
-    if (fa.status === 'Pending' && status === 'Inactive') {
-      fa.status = 'Inactive';
-      fa.updatedBy = userId ?? fa.updatedBy ?? null;
-      const saved = await this.repo.save(fa);
-      return {
-        code: HttpStatus.OK,
-        message: 'Field agent registration rejected',
-        data: saved,
+        message: 'Status unchanged',
+        data: fa,
       };
     }
 
     fa.status = status;
     fa.updatedBy = userId ?? fa.updatedBy ?? null;
-    const saved = await this.repo.save(fa);
+    let saved = await this.repo.save(fa);
+
+    let credentialsEmailed = false;
+    if (
+      status === 'Active' &&
+      !saved.userId &&
+      (previousStatus === 'Pending' || previousStatus === 'Inactive')
+    ) {
+      saved = await this.provisionLoginAccountFromEntity(saved, true);
+      credentialsEmailed = true;
+    } else {
+      await this.notifyFieldAgentStatusChange(saved, previousStatus, status);
+    }
+
+    if (previousStatus === 'Pending' && status === 'Active') {
+      return {
+        code: HttpStatus.OK,
+        message: credentialsEmailed
+          ? 'Field agent approved successfully. Login credentials have been emailed.'
+          : 'Field agent approved successfully. Status email has been sent.',
+        data: saved,
+      };
+    }
+
+    if (previousStatus === 'Pending' && status === 'Inactive') {
+      return {
+        code: HttpStatus.OK,
+        message: 'Field agent registration rejected. Notification email has been sent.',
+        data: saved,
+      };
+    }
+
     return {
       code: HttpStatus.OK,
-      message: 'Status updated successfully',
+      message: `Status updated to ${status}. Notification email has been sent.`,
       data: saved,
     };
+  }
+
+  private async notifyFieldAgentStatusChange(
+    fa: FieldAssistant,
+    previousStatus: string | null | undefined,
+    status: 'Active' | 'Inactive' | 'Pending',
+  ): Promise<void> {
+    const email = this.resolveLoginEmailFromEntity(fa);
+    if (!email) {
+      this.logger.warn(
+        `Status changed to ${status} for field agent ${fa.id} but no email is available to notify.`,
+      );
+      return;
+    }
+
+    try {
+      await this.mailService.sendFieldAgentStatusChanged({
+        email,
+        name: fa.fullName || fa.firstName || 'Field Agent',
+        fieldAgentId: fa.fieldAgentId,
+        status,
+        previousStatus: previousStatus ?? null,
+      });
+    } catch {
+      // Status is already saved; mail failure must not roll back.
+    }
   }
 
   private buildOnboardingPayload(
