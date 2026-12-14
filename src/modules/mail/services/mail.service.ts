@@ -299,27 +299,26 @@ export class MailService implements OnModuleInit {
     email: string;
     name: string;
     applicationId: string;
+    positionTitle: string;
     mobileNumber: string;
     skill: string;
     resumeName: string;
   }) {
     const frontendUrl = this.normalizeFrontendUrl();
-    return this.sendMail(
-      params.email,
-      'We received your job application — Swarajya RAC',
-      'job-application-received',
-      {
-        name: params.name,
-        email: params.email,
-        applicationId: params.applicationId,
-        mobileNumber: params.mobileNumber,
-        skill: params.skill,
-        resumeName: params.resumeName,
-        careersUrl: `${frontendUrl}/careers`,
-        websiteUrl: frontendUrl,
-        hidePortalSignIn: true,
-        preheader: 'Thank you for applying — we have received your application',
-      },
-    );
+    const positionTitle = (params.positionTitle || '').trim() || 'open';
+    const subject = `Thank you for applying to '${positionTitle}' position — Swarajya RAC`;
+    return this.sendMail(params.email, subject, 'job-application-received', {
+      name: params.name,
+      email: params.email,
+      applicationId: params.applicationId,
+      positionTitle,
+      mobileNumber: params.mobileNumber,
+      skill: params.skill,
+      resumeName: params.resumeName,
+      careersUrl: `${frontendUrl}/careers`,
+      websiteUrl: frontendUrl,
+      hidePortalSignIn: true,
+      preheader: `Thank you for applying to '${positionTitle}' position in Swarajya RAC`,
+    });
   }
 }

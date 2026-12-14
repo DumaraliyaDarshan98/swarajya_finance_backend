@@ -7,7 +7,19 @@ import {
   Index,
 } from 'typeorm';
 
-export type TrainingTargetRole = 'FIELD_AGENT' | 'CLIENT_ADMIN';
+/**
+ * Curriculum key for a training lesson:
+ * - System role code: FIELD_AGENT | CLIENT_ADMIN | INTERNAL_USER | CLIENT_USER
+ * - Or a custom role UUID (e.g. Manager / HR role id)
+ */
+export type TrainingTargetRole = string;
+
+export const SYSTEM_TRAINING_ROLES = [
+  'FIELD_AGENT',
+  'CLIENT_ADMIN',
+  'INTERNAL_USER',
+  'CLIENT_USER',
+] as const;
 
 @Entity('trainings')
 export class Training {
@@ -15,7 +27,7 @@ export class Training {
   id: string;
 
   @Index()
-  @Column({ type: 'varchar', length: 30 })
+  @Column({ type: 'varchar', length: 64 })
   role: TrainingTargetRole;
 
   @Column({ type: 'varchar', length: 200 })
@@ -66,6 +78,14 @@ export class Training {
     default: 50,
   })
   failMarks: number;
+
+  /** Certificate validity in days after generation (per this training / curriculum). */
+  @Column({ name: 'duration_days', type: 'int', default: 365 })
+  durationDays: number;
+
+  /** Days after expiry before modules hard-lock (Skip allowed during buffer). */
+  @Column({ name: 'buffer_days', type: 'int', default: 5 })
+  bufferDays: number;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

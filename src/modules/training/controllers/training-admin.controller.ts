@@ -56,7 +56,18 @@ export class TrainingAdminController {
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   @RequirePermissions('TRAINING', 'EDIT')
   updateResetConfig(@Body() dto: UpdateTrainingResetConfigDto) {
-    return this.trainingService.updateResetDuration(Number(dto.durationDays));
+    return this.trainingService.updateResetDuration(
+      dto.durationDays !== undefined ? Number(dto.durationDays) : undefined,
+      dto.roleDurations,
+      dto.bufferDays !== undefined ? Number(dto.bufferDays) : undefined,
+    );
+  }
+
+  @Post('reminders/run')
+  @Roles(Role.SUPER_ADMIN)
+  @RequirePermissions('TRAINING', 'EDIT')
+  runReminders() {
+    return this.trainingService.processDailyTrainingReminders();
   }
 
   @Get('certificates/by-client/:clientId')
@@ -71,6 +82,20 @@ export class TrainingAdminController {
   @RequirePermissions('TRAINING', 'VIEW', 'LIST')
   certificatesByFieldAgent(@Param('fieldAssistantId') fieldAssistantId: string) {
     return this.trainingService.getCertificatesByFieldAssistant(fieldAssistantId);
+  }
+
+  @Get('certificates/by-user/:userId')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
+  certificatesByUser(@Param('userId') userId: string) {
+    return this.trainingService.getCertificatesByUser(userId);
+  }
+
+  @Get(':id/completers')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
+  completers(@Param('id') id: string) {
+    return this.trainingService.getTrainingCompleters(id);
   }
 
   @Get(':id/questions')

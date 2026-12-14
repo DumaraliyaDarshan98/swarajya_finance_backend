@@ -2,7 +2,9 @@ import {
   BadRequestException,
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
@@ -19,20 +21,37 @@ import {
   TrainingExamAnswerRow,
   TrainingExamResultBand,
 } from '../entities/training-exam-attempt.entity';
+import {
+  TrainingNotificationLog,
+  TrainingNoticeType,
+} from '../entities/training-notification-log.entity';
 import { SuperAdminSettings } from '../../super-admin-settings/entities/super-admin-settings.entity';
 import { User } from '../../user/entities/user.entity';
 import { Client } from '../../client/entities/client.entity';
 import { FieldAssistant } from '../../field-assistance/entities/field-assistant.entity';
+import { Role as RoleEntity } from '../../role/entities/role.entity';
 import { Role } from '../../../common/enums/role.enum';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
+import { NotificationService } from '../../notification/services/notification.service';
 import {
   CreateTrainingDto,
   CreateTrainingQuestionDto,
+  RoleDurationDto,
   SubmitTrainingExamDto,
   UpdateTrainingDto,
   UpdateTrainingQuestionDto,
   UpdateTrainingStatusDto,
 } from '../dto/training.dto';
+import {
+  DEFAULT_TRAINING_BUFFER_DAYS,
+  DEFAULT_TRAINING_REMINDER_DAYS,
+  TRAINING_BUFFER_DAYS_KEY,
+  TRAINING_ROLE_DURATION_KEY,
+  TrainingPhase,
+  addDays,
+  resolvePhase,
+  utcDateKey,
+} from '../training-lifecycle';
 
 export const TRAINING_RESET_DURATION_KEY = 'TRAINING_RESET_DURATION_DAYS';
 const DEFAULT_RESET_DAYS = 365;
@@ -58,11 +77,25 @@ export interface PublicExamQuestion {
 
 export interface TrainingGateStatus {
   required: boolean;
-  /** True only after all videos completed AND certificate generated (valid). */
+  /**
+   * Modules unlocked for the user.
+   * True when phase is VALID or BUFFER (or no curriculum).
+   */
   completed: boolean;
   /** All videos marked done (certificate may still be pending). */
   allVideosCompleted: boolean;
   certificateGenerated: boolean;
+  /** REQUIRED | VALID | BUFFER | LOCKED | NOT_REQUIRED */
+  phase: TrainingPhase;
+  /** Skip training CTA during buffer period. */
+  canSkip: boolean;
+  /** Renewal / re-take allowed only after previous certificate expires. */
+  renewalAvailable: boolean;
+  daysRemaining: number | null;
+  bufferEndsAt: string | null;
+  bufferDays: number;
+  reminderDays: number;
+  curriculumKey: string | null;
   trainings: TrainingItemStatus[];
   /** Next video the user should watch (null when all videos done). */
   currentTraining: Training | null;
@@ -76,6 +109,8 @@ export interface TrainingGateStatus {
 
 @Injectable()
 export class TrainingService {
+  private readonly logger = new Logger(TrainingService.name);
+
   constructor(
     @InjectRepository(Training)
     private readonly trainingRepo: Repository<Training>,
@@ -89,6 +124,8 @@ export class TrainingService {
     private readonly questionRepo: Repository<TrainingQuestion>,
     @InjectRepository(TrainingExamAttempt)
     private readonly examAttemptRepo: Repository<TrainingExamAttempt>,
+    @InjectRepository(TrainingNotificationLog)
+    private readonly noticeLogRepo: Repository<TrainingNotificationLog>,
     @InjectRepository(SuperAdminSettings)
     private readonly settingsRepo: Repository<SuperAdminSettings>,
     @InjectRepository(User)
@@ -97,6 +134,9 @@ export class TrainingService {
     private readonly fieldAssistantRepo: Repository<FieldAssistant>,
     @InjectRepository(Client)
     private readonly clientRepo: Repository<Client>,
+    @InjectRepository(RoleEntity)
+    private readonly roleRepo: Repository<RoleEntity>,
+    @Optional() private readonly notificationService?: NotificationService,
   ) {}
 
   // ---------- Admin CRUD ----------
@@ -124,6 +164,46 @@ export class TrainingService {
     return { passingMarks, averagePassingMarks, failMarks };
   }
 
+  private normalizeValidity(dto: {
+    durationDays?: number;
+    bufferDays?: number;
+  }): { durationDays: number; bufferDays: number } {
+    const durationDays = Number(dto.durationDays ?? DEFAULT_RESET_DAYS);
+    const bufferDays = Number(dto.bufferDays ?? DEFAULT_TRAINING_BUFFER_DAYS);
+    if (!Number.isFinite(durationDays) || durationDays < 1 || durationDays > 3650) {
+      throw new BadRequestException(
+        'Certificate duration must be between 1 and 3650 days',
+      );
+    }
+    if (!Number.isFinite(bufferDays) || bufferDays < 0 || bufferDays > 90) {
+      throw new BadRequestException('Buffer days must be between 0 and 90');
+    }
+    return {
+      durationDays: Math.floor(durationDays),
+      bufferDays: Math.floor(bufferDays),
+    };
+  }
+
+  /** Validity for a role curriculum — taken from the first lesson (by play order). */
+  private getCurriculumValidity(trainings: Training[]): {
+    durationDays: number;
+    bufferDays: number;
+  } {
+    const primary = trainings[0];
+    const durationDays =
+      primary && Number(primary.durationDays) > 0
+        ? Math.floor(Number(primary.durationDays))
+        : DEFAULT_RESET_DAYS;
+    const bufferDays =
+      primary &&
+      primary.bufferDays != null &&
+      Number.isFinite(Number(primary.bufferDays)) &&
+      Number(primary.bufferDays) >= 0
+        ? Math.floor(Number(primary.bufferDays))
+        : DEFAULT_TRAINING_BUFFER_DAYS;
+    return { durationDays, bufferDays };
+  }
+
   async create(
     dto: CreateTrainingDto,
   ): Promise<APIResponseInterface<Training>> {
@@ -133,6 +213,7 @@ export class TrainingService {
         : await this.nextSortOrder(dto.role);
 
     const marks = this.normalizeMarks(dto);
+    const validity = this.normalizeValidity(dto);
     const entity = this.trainingRepo.create({
       role: dto.role,
       title: dto.title.trim(),
@@ -141,6 +222,7 @@ export class TrainingService {
       isActive: dto.isActive ?? true,
       sortOrder,
       ...marks,
+      ...validity,
     });
     const saved = await this.trainingRepo.save(entity);
     return {
@@ -165,6 +247,14 @@ export class TrainingService {
     }
     if (dto.isActive !== undefined) row.isActive = dto.isActive;
     if (dto.sortOrder !== undefined) row.sortOrder = dto.sortOrder;
+    if (dto.durationDays !== undefined || dto.bufferDays !== undefined) {
+      const validity = this.normalizeValidity({
+        durationDays: dto.durationDays ?? row.durationDays,
+        bufferDays: dto.bufferDays ?? row.bufferDays,
+      });
+      row.durationDays = validity.durationDays;
+      row.bufferDays = validity.bufferDays;
+    }
 
     if (
       dto.passingMarks !== undefined ||
@@ -203,8 +293,8 @@ export class TrainingService {
 
   async list(role?: string): Promise<APIResponseInterface<Training[]>> {
     const where: any = {};
-    if (role === 'FIELD_AGENT' || role === 'CLIENT_ADMIN') {
-      where.role = role;
+    if (role && String(role).trim()) {
+      where.role = String(role).trim();
     }
     const rows = await this.trainingRepo.find({
       where,
@@ -243,52 +333,105 @@ export class TrainingService {
   }
 
   async getResetDuration(): Promise<
-    APIResponseInterface<{ durationDays: number }>
+    APIResponseInterface<{
+      durationDays: number;
+      bufferDays: number;
+      reminderDays: number;
+      roleDurations: Array<{ roleKey: string; roleLabel: string; durationDays: number }>;
+    }>
   > {
     const days = await this.getResetDurationDays();
+    const bufferDays = await this.getBufferDays();
+    const roleMap = await this.getRoleDurationMap();
+    const roleDurations = await this.buildRoleDurationList(roleMap, days);
     return {
       code: HttpStatus.OK,
       message: 'Training reset duration fetched successfully',
-      data: { durationDays: days },
+      data: {
+        durationDays: days,
+        bufferDays,
+        reminderDays: DEFAULT_TRAINING_REMINDER_DAYS,
+        roleDurations,
+      },
     };
   }
 
   async updateResetDuration(
-    durationDays: number,
-  ): Promise<APIResponseInterface<{ durationDays: number }>> {
-    const days = Number(durationDays);
-    if (!Number.isFinite(days) || days < 1 || days > 3650) {
-      throw new BadRequestException(
-        'Training reset duration must be between 1 and 3650 days',
+    durationDays?: number,
+    roleDurations?: RoleDurationDto[],
+    bufferDays?: number,
+  ): Promise<
+    APIResponseInterface<{
+      durationDays: number;
+      bufferDays: number;
+      reminderDays: number;
+      roleDurations: Array<{ roleKey: string; roleLabel: string; durationDays: number }>;
+    }>
+  > {
+    if (durationDays !== undefined) {
+      const days = Number(durationDays);
+      if (!Number.isFinite(days) || days < 1 || days > 3650) {
+        throw new BadRequestException(
+          'Training reset duration must be between 1 and 3650 days',
+        );
+      }
+      await this.upsertSetting(
+        TRAINING_RESET_DURATION_KEY,
+        String(Math.floor(days)),
+        'Default certificate validity days (fallback when role has no override)',
       );
     }
 
-    let row = await this.settingsRepo.findOne({
-      where: { key: TRAINING_RESET_DURATION_KEY },
-    });
-    if (!row) {
-      row = this.settingsRepo.create({
-        key: TRAINING_RESET_DURATION_KEY,
-        value: String(Math.floor(days)),
-        description:
-          'Number of days after which user training expires and must be completed again',
-        category: 'TRAINING',
-        status: true,
-      });
-    } else {
-      row.value = String(Math.floor(days));
-      row.status = true;
-      row.category = row.category || 'TRAINING';
-      row.description =
-        row.description ||
-        'Number of days after which user training expires and must be completed again';
+    if (bufferDays !== undefined) {
+      const b = Number(bufferDays);
+      if (!Number.isFinite(b) || b < 0 || b > 90) {
+        throw new BadRequestException('Buffer days must be between 0 and 90');
+      }
+      await this.upsertSetting(
+        TRAINING_BUFFER_DAYS_KEY,
+        String(Math.floor(b)),
+        'Days after certificate expiry before modules are hard-locked',
+      );
     }
-    await this.settingsRepo.save(row);
 
+    if (roleDurations?.length) {
+      const map = await this.getRoleDurationMap();
+      for (const item of roleDurations) {
+        const key = String(item.roleKey || '').trim();
+        const d = Number(item.durationDays);
+        if (!key) continue;
+        if (!Number.isFinite(d) || d < 1 || d > 3650) {
+          throw new BadRequestException(
+            'Invalid duration for role ' + key + ' (1–3650 days)',
+          );
+        }
+        map[key] = Math.floor(d);
+      }
+      await this.upsertSetting(
+        TRAINING_ROLE_DURATION_KEY,
+        JSON.stringify(map),
+        'Per-role certificate validity days (JSON map)',
+      );
+    }
+
+    return this.getResetDuration();
+  }
+
+  /** Acknowledge Skip during buffer — modules already unlocked; returns current status. */
+  async skipBufferTraining(
+    userId: string,
+    role: string,
+  ): Promise<APIResponseInterface<TrainingGateStatus>> {
+    const status = await this.resolveTrainingStatus(userId, role);
+    if (status.phase !== 'BUFFER' || !status.canSkip) {
+      throw new BadRequestException(
+        'Skip is only available during the certificate buffer period',
+      );
+    }
     return {
       code: HttpStatus.OK,
-      message: 'Training reset duration updated successfully',
-      data: { durationDays: Math.floor(days) },
+      message: 'Training skipped for now. Modules remain available during the buffer period.',
+      data: status,
     };
   }
 
@@ -324,15 +467,21 @@ export class TrainingService {
       status: TrainingGateStatus;
     }>
   > {
-    if (role !== Role.FIELD_AGENT && role !== Role.CLIENT_ADMIN) {
+    const curriculumKey = await this.resolveCurriculumKey(userId, role);
+    if (!curriculumKey) {
       throw new BadRequestException('Training is not required for this role');
     }
 
-    const trainings = await this.getActiveTrainingsForRole(
-      role as TrainingTargetRole,
-    );
+    const trainings = await this.getActiveTrainingsForRole(curriculumKey);
     if (!trainings.length) {
       throw new BadRequestException('No active training assigned for your role');
+    }
+
+    const lifecycle = await this.getLifecycleForUser(userId, trainings);
+    if (lifecycle.phase === 'VALID') {
+      throw new BadRequestException(
+        'Certificate is still valid. Renewal training is available only after expiry.',
+      );
     }
 
     const target = trainings.find((t) => t.id === trainingId);
@@ -340,7 +489,7 @@ export class TrainingService {
       throw new BadRequestException('Training video not found for your role');
     }
 
-    await this.applyExpiryResets(userId, trainings);
+    await this.applyExpiryResets(userId, trainings, lifecycle);
 
     const progressMap = await this.getUserProgressMap(
       userId,
@@ -414,18 +563,24 @@ export class TrainingService {
       status: TrainingGateStatus;
     }>
   > {
-    if (role !== Role.FIELD_AGENT && role !== Role.CLIENT_ADMIN) {
+    const curriculumKey = await this.resolveCurriculumKey(userId, role);
+    if (!curriculumKey) {
       throw new BadRequestException('Training is not required for this role');
     }
 
-    const trainings = await this.getActiveTrainingsForRole(
-      role as TrainingTargetRole,
-    );
+    const trainings = await this.getActiveTrainingsForRole(curriculumKey);
     if (!trainings.length) {
       throw new BadRequestException('No active training assigned for your role');
     }
 
-    await this.applyExpiryResets(userId, trainings);
+    const lifecycle = await this.getLifecycleForUser(userId, trainings);
+    if (lifecycle.phase === 'VALID') {
+      throw new BadRequestException(
+        'Certificate already generated for this training',
+      );
+    }
+
+    await this.applyExpiryResets(userId, trainings, lifecycle);
 
     const progressMap = await this.getUserProgressMap(
       userId,
@@ -449,10 +604,9 @@ export class TrainingService {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found');
 
-    const resetDays = await this.getResetDurationDays();
+    const { durationDays: resetDays } = this.getCurriculumValidity(trainings);
     const now = new Date();
-    const expiresAt = new Date(now);
-    expiresAt.setDate(expiresAt.getDate() + resetDays);
+    const expiresAt = addDays(now, resetDays);
 
     for (const t of trainings) {
       const ut = progressMap.get(t.id);
@@ -467,7 +621,7 @@ export class TrainingService {
     const trainingTitle =
       trainings.length === 1
         ? trainings[0].title
-        : `${this.roleLabel(role)} Training (${trainings.length} modules)`;
+        : `${await this.roleLabel(curriculumKey)} Training (${trainings.length} modules)`;
 
     const certificate = await this.certificateRepo.save(
       this.certificateRepo.create({
@@ -477,7 +631,7 @@ export class TrainingService {
         certificateNumber,
         recipientName: user.fullName,
         trainingTitle,
-        role,
+        role: curriculumKey,
         issuedAt: now,
         validUntil: expiresAt,
       }),
@@ -495,16 +649,23 @@ export class TrainingService {
     );
 
     const status = await this.resolveTrainingStatus(userId, role);
+    const [certificateWithLabel] = await this.enrichCertificatesWithRoleLabel([
+      certificate,
+    ]);
     return {
       code: HttpStatus.OK,
       message: 'Certificate generated successfully',
-      data: { certificate, status },
+      data: { certificate: certificateWithLabel, status },
     };
   }
 
   async getMyCertificates(
     userId: string,
-  ): Promise<APIResponseInterface<TrainingCertificate[]>> {
+  ): Promise<
+    APIResponseInterface<
+      Array<TrainingCertificate & { roleLabel: string }>
+    >
+  > {
     const rows = await this.certificateRepo.find({
       where: { userId },
       order: { issuedAt: 'DESC' },
@@ -512,7 +673,7 @@ export class TrainingService {
     return {
       code: HttpStatus.OK,
       message: 'Certificates fetched successfully',
-      data: rows,
+      data: await this.enrichCertificatesWithRoleLabel(rows),
     };
   }
 
@@ -520,17 +681,18 @@ export class TrainingService {
     userId: string,
     certificateId: string,
     isSuperAdmin = false,
-  ): Promise<APIResponseInterface<TrainingCertificate>> {
+  ): Promise<APIResponseInterface<TrainingCertificate & { roleLabel: string }>> {
     const row = await this.certificateRepo.findOne({
       where: isSuperAdmin
         ? { id: certificateId }
         : { id: certificateId, userId },
     });
     if (!row) throw new NotFoundException('Certificate not found');
+    const [enriched] = await this.enrichCertificatesWithRoleLabel([row]);
     return {
       code: HttpStatus.OK,
       message: 'Certificate fetched successfully',
-      data: row,
+      data: enriched,
     };
   }
 
@@ -571,13 +733,14 @@ export class TrainingService {
       order: { issuedAt: 'DESC' },
     });
 
+    const withLabels = await this.enrichCertificatesWithRoleLabel(rows);
     return {
       code: HttpStatus.OK,
       message: 'Certificates fetched successfully',
       data: {
         subjectName,
         subjectType: 'FIELD_AGENT',
-        certificates: rows.map((c) => ({
+        certificates: withLabels.map((c) => ({
           ...c,
           userName: user?.fullName,
           userEmail: user?.email,
@@ -624,13 +787,14 @@ export class TrainingService {
     });
 
     const userMap = new Map(users.map((u) => [u.id, u]));
+    const withLabels = await this.enrichCertificatesWithRoleLabel(rows);
     return {
       code: HttpStatus.OK,
       message: 'Certificates fetched successfully',
       data: {
         subjectName,
         subjectType: 'CLIENT',
-        certificates: rows.map((c) => {
+        certificates: withLabels.map((c) => {
           const u = userMap.get(c.userId);
           return {
             ...c,
@@ -642,51 +806,275 @@ export class TrainingService {
     };
   }
 
+  /** Admin: certificates for any user id (internal / client / field login). */
+  async getCertificatesByUser(userId: string): Promise<
+    APIResponseInterface<{
+      subjectName: string;
+      subjectType: 'USER';
+      certificates: Array<
+        TrainingCertificate & {
+          userName?: string;
+          userEmail?: string;
+          examScore?: number | null;
+          examResult?: string | null;
+        }
+      >;
+    }>
+  > {
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+
+    const rows = await this.certificateRepo.find({
+      where: { userId },
+      order: { issuedAt: 'DESC' },
+    });
+
+    const withExam = await this.enrichCertificatesWithExam(userId, rows);
+    const enriched = await this.enrichCertificatesWithRoleLabel(withExam);
+
+    return {
+      code: HttpStatus.OK,
+      message: 'Certificates fetched successfully',
+      data: {
+        subjectName: user.fullName || user.email || 'User',
+        subjectType: 'USER',
+        certificates: enriched.map((c) => ({
+          ...c,
+          userName: user.fullName,
+          userEmail: user.email,
+        })),
+      },
+    };
+  }
+
+  /**
+   * Admin: users who completed a training lesson (and optional certificate / exam score).
+   */
+  async getTrainingCompleters(trainingId: string): Promise<
+    APIResponseInterface<{
+      trainingId: string;
+      trainingTitle: string;
+      role: string;
+      completers: Array<{
+        userId: string;
+        fullName: string;
+        email: string;
+        role: string;
+        customRoleName: string | null;
+        completedAt: string | null;
+        certificateId: string | null;
+        certificateNumber: string | null;
+        issuedAt: string | null;
+        validUntil: string | null;
+        examScore: number | null;
+        examResult: string | null;
+      }>;
+    }>
+  > {
+    const training = await this.trainingRepo.findOne({ where: { id: trainingId } });
+    if (!training) throw new NotFoundException('Training not found');
+
+    const progressRows = await this.userTrainingRepo.find({
+      where: { trainingId, isCompleted: true },
+      order: { completedAt: 'DESC' },
+    });
+
+    if (!progressRows.length) {
+      return {
+        code: HttpStatus.OK,
+        message: 'No completers found',
+        data: {
+          trainingId: training.id,
+          trainingTitle: training.title,
+          role: training.role,
+          completers: [],
+        },
+      };
+    }
+
+    const userIds = [...new Set(progressRows.map((p) => p.userId))];
+    const users = await this.userRepo.find({
+      where: { id: In(userIds) },
+      relations: ['customRole'],
+    });
+    const userMap = new Map(users.map((u) => [u.id, u]));
+
+    const certs = await this.certificateRepo.find({
+      where: { userId: In(userIds) },
+      order: { issuedAt: 'DESC' },
+    });
+    // Prefer cert linked to this training, else latest for user
+    const certByUser = new Map<string, TrainingCertificate>();
+    for (const c of certs) {
+      if (c.trainingId === trainingId) {
+        if (!certByUser.has(c.userId)) certByUser.set(c.userId, c);
+      }
+    }
+    for (const c of certs) {
+      if (!certByUser.has(c.userId)) certByUser.set(c.userId, c);
+    }
+
+    const attempts = await this.examAttemptRepo.find({
+      where: { trainingId, userId: In(userIds), isPassed: true },
+      order: { createdAt: 'DESC' },
+    });
+    const attemptByUser = new Map<string, TrainingExamAttempt>();
+    for (const a of attempts) {
+      if (!attemptByUser.has(a.userId)) attemptByUser.set(a.userId, a);
+    }
+
+    const completers = progressRows.map((p) => {
+      const u = userMap.get(p.userId);
+      const cert = certByUser.get(p.userId);
+      const attempt = attemptByUser.get(p.userId);
+      return {
+        userId: p.userId,
+        fullName: u?.fullName || '—',
+        email: u?.email || '—',
+        role: String(u?.role || ''),
+        customRoleName: u?.customRole?.name ?? null,
+        completedAt: p.completedAt ? p.completedAt.toISOString() : null,
+        certificateId: cert?.id ?? null,
+        certificateNumber: cert?.certificateNumber ?? null,
+        issuedAt: cert?.issuedAt ? cert.issuedAt.toISOString() : null,
+        validUntil: cert?.validUntil ? cert.validUntil.toISOString() : null,
+        examScore: attempt ? Number(attempt.score) : null,
+        examResult: attempt?.result ?? null,
+      };
+    });
+
+    return {
+      code: HttpStatus.OK,
+      message: 'Training completers fetched successfully',
+      data: {
+        trainingId: training.id,
+        trainingTitle: training.title,
+        role: training.role,
+        completers,
+      },
+    };
+  }
+
+  private async enrichCertificatesWithExam(
+    userId: string,
+    certificates: TrainingCertificate[],
+  ): Promise<
+    Array<
+      TrainingCertificate & {
+        examScore?: number | null;
+        examResult?: string | null;
+      }
+    >
+  > {
+    if (!certificates.length) return [];
+    const trainingIds = [...new Set(certificates.map((c) => c.trainingId))];
+    const attempts = await this.examAttemptRepo.find({
+      where: { userId, trainingId: In(trainingIds), isPassed: true },
+      order: { createdAt: 'DESC' },
+    });
+    const latestByTraining = new Map<string, TrainingExamAttempt>();
+    for (const a of attempts) {
+      if (!latestByTraining.has(a.trainingId)) latestByTraining.set(a.trainingId, a);
+    }
+    return certificates.map((c) => {
+      const a = latestByTraining.get(c.trainingId);
+      return {
+        ...c,
+        examScore: a ? Number(a.score) : null,
+        examResult: a?.result ?? null,
+      };
+    });
+  }
+
+  /** Resolve custom-role UUIDs to readable names for certificate display. */
+  private async enrichCertificatesWithRoleLabel<T extends TrainingCertificate>(
+    certificates: T[],
+  ): Promise<Array<T & { roleLabel: string }>> {
+    if (!certificates.length) return [];
+    const labelCache = new Map<string, string>();
+    const result: Array<T & { roleLabel: string }> = [];
+    for (const c of certificates) {
+      let label = labelCache.get(c.role);
+      if (!label) {
+        label = await this.roleLabel(c.role);
+        // Never expose a raw UUID on the certificate face.
+        if (this.looksLikeUuid(label)) {
+          label = c.trainingTitle || 'Assigned role';
+        }
+        labelCache.set(c.role, label);
+      }
+      result.push({ ...c, roleLabel: label });
+    }
+    return result;
+  }
+
+  private looksLikeUuid(value: string): boolean {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      value || '',
+    );
+  }
+
   // ---------- Internals ----------
+
+  private emptyGateStatus(
+    resetDurationDays: number,
+    bufferDays: number,
+    curriculumKey: string | null = null,
+  ): TrainingGateStatus {
+    return {
+      required: false,
+      completed: true,
+      allVideosCompleted: true,
+      certificateGenerated: false,
+      phase: 'NOT_REQUIRED',
+      canSkip: false,
+      renewalAvailable: false,
+      daysRemaining: null,
+      bufferEndsAt: null,
+      bufferDays,
+      reminderDays: DEFAULT_TRAINING_REMINDER_DAYS,
+      curriculumKey,
+      trainings: [],
+      currentTraining: null,
+      training: null,
+      userTraining: null,
+      expiresAt: null,
+      resetDurationDays,
+      progress: { completed: 0, total: 0 },
+    };
+  }
 
   private async resolveTrainingStatus(
     userId: string,
     role: string,
   ): Promise<TrainingGateStatus> {
-    const resetDurationDays = await this.getResetDurationDays();
-    const emptyProgress = { completed: 0, total: 0 };
+    const curriculumKey = await this.resolveCurriculumKey(userId, role);
 
-    if (role !== Role.FIELD_AGENT && role !== Role.CLIENT_ADMIN) {
-      return {
-        required: false,
-        completed: true,
-        allVideosCompleted: true,
-        certificateGenerated: false,
-        trainings: [],
-        currentTraining: null,
-        training: null,
-        userTraining: null,
-        expiresAt: null,
-        resetDurationDays,
-        progress: emptyProgress,
-      };
+    if (!curriculumKey) {
+      return this.emptyGateStatus(
+        DEFAULT_RESET_DAYS,
+        DEFAULT_TRAINING_BUFFER_DAYS,
+        null,
+      );
     }
 
-    const trainings = await this.getActiveTrainingsForRole(
-      role as TrainingTargetRole,
-    );
+    const trainings = await this.getActiveTrainingsForRole(curriculumKey);
     if (!trainings.length) {
-      return {
-        required: false,
-        completed: true,
-        allVideosCompleted: true,
-        certificateGenerated: false,
-        trainings: [],
-        currentTraining: null,
-        training: null,
-        userTraining: null,
-        expiresAt: null,
-        resetDurationDays,
-        progress: emptyProgress,
-      };
+      return this.emptyGateStatus(
+        DEFAULT_RESET_DAYS,
+        DEFAULT_TRAINING_BUFFER_DAYS,
+        curriculumKey,
+      );
     }
 
-    await this.applyExpiryResets(userId, trainings);
+    const { durationDays: resetDurationDays, bufferDays } =
+      this.getCurriculumValidity(trainings);
+
+    const lifecycle = await this.getLifecycleForUser(userId, trainings, bufferDays);
+    await this.applyExpiryResets(userId, trainings, lifecycle);
+
+    // Re-read lifecycle after possible progress reset
+    const lifecycleAfter = await this.getLifecycleForUser(userId, trainings, bufferDays);
 
     const progressMap = await this.getUserProgressMap(
       userId,
@@ -713,10 +1101,13 @@ export class TrainingService {
       if (!latestAttemptMap.has(a.trainingId)) latestAttemptMap.set(a.trainingId, a);
     }
 
+    // During VALID phase, lessons are complete for this cycle (renewal locked).
+    const forceCompleted = lifecycleAfter.phase === 'VALID';
+
     let foundCurrent = false;
     const items: TrainingItemStatus[] = trainings.map((training) => {
       const ut = progressMap.get(training.id);
-      const isCompleted = !!ut?.isCompleted;
+      const isCompleted = forceCompleted || !!ut?.isCompleted;
       let isCurrent = false;
       let isLocked = false;
       if (!isCompleted) {
@@ -733,7 +1124,7 @@ export class TrainingService {
         isCompleted,
         completedAt: ut?.completedAt ? ut.completedAt.toISOString() : null,
         isCurrent,
-        isLocked,
+        isLocked: forceCompleted ? true : isLocked,
         hasExam: (qCountMap.get(training.id) || 0) > 0,
         examPassed: !!attempt?.isPassed,
         lastExamResult: attempt?.result ?? null,
@@ -752,38 +1143,58 @@ export class TrainingService {
       userId,
       trainings.map((t) => t.id),
     );
-    const certificateGenerated = !!validCert;
+    const latestCert = await this.findLatestCertificate(
+      userId,
+      trainings.map((t) => t.id),
+    );
+    const certificateGenerated =
+      lifecycleAfter.phase === 'VALID' ||
+      (lifecycleAfter.phase === 'BUFFER' && !!latestCert) ||
+      !!validCert;
 
-    // App unlocked only after certificate for this cycle
-    const completed = allVideosCompleted && certificateGenerated;
+    // Modules unlocked during VALID and BUFFER
+    const completed = lifecycleAfter.modulesUnlocked && (
+      lifecycleAfter.phase === 'VALID' ||
+      lifecycleAfter.phase === 'BUFFER' ||
+      (allVideosCompleted && !!validCert)
+    );
 
-    let expiresAt: string | null = null;
-    if (validCert?.validUntil) {
-      expiresAt = validCert.validUntil.toISOString();
-    } else {
-      for (const t of trainings) {
-        const ut = progressMap.get(t.id);
-        if (ut?.expiresAt) {
-          expiresAt = ut.expiresAt.toISOString();
-          break;
-        }
-      }
-    }
+    // New user / locked: required + not completed → gate
+    const required = true;
+    const gateCompleted =
+      lifecycleAfter.phase === 'VALID' || lifecycleAfter.phase === 'BUFFER'
+        ? true
+        : allVideosCompleted && !!validCert;
+
+    await this.maybeSendTrainingReminders(userId, latestCert, lifecycleAfter);
 
     return {
-      required: true,
-      completed,
+      required,
+      completed: gateCompleted,
       allVideosCompleted,
-      certificateGenerated,
+      certificateGenerated: certificateGenerated || gateCompleted && lifecycleAfter.phase === 'VALID',
+      phase: lifecycleAfter.phase === 'NOT_REQUIRED' ? 'REQUIRED' : lifecycleAfter.phase,
+      canSkip: lifecycleAfter.canSkip,
+      renewalAvailable: lifecycleAfter.renewalAvailable,
+      daysRemaining: lifecycleAfter.daysRemaining,
+      bufferEndsAt: lifecycleAfter.bufferEndsAt
+        ? lifecycleAfter.bufferEndsAt.toISOString()
+        : null,
+      bufferDays,
+      reminderDays: DEFAULT_TRAINING_REMINDER_DAYS,
+      curriculumKey,
       trainings: items,
       currentTraining,
       training: currentTraining,
       userTraining: currentUt,
-      expiresAt,
+      expiresAt: lifecycleAfter.expiresAt
+        ? lifecycleAfter.expiresAt.toISOString()
+        : null,
       resetDurationDays,
       progress: { completed: completedCount, total: trainings.length },
     };
   }
+
 
 
   // ---------- Admin questions ----------
@@ -908,14 +1319,22 @@ export class TrainingService {
       };
     }>
   > {
-    if (role !== Role.FIELD_AGENT && role !== Role.CLIENT_ADMIN) {
+    const curriculumKey = await this.resolveCurriculumKey(userId, role);
+    if (!curriculumKey) {
       throw new BadRequestException('Exam is not available for this role');
     }
-    const trainings = await this.getActiveTrainingsForRole(role as TrainingTargetRole);
+    const trainings = await this.getActiveTrainingsForRole(curriculumKey);
     const training = trainings.find((t) => t.id === trainingId);
     if (!training) throw new NotFoundException('Training not found for your role');
 
-    await this.applyExpiryResets(userId, trainings);
+    const lifecycle = await this.getLifecycleForUser(userId, trainings);
+    if (lifecycle.phase === 'VALID') {
+      throw new BadRequestException(
+        'Certificate is still valid. Renewal exam is available only after expiry.',
+      );
+    }
+
+    await this.applyExpiryResets(userId, trainings, lifecycle);
     const progressMap = await this.getUserProgressMap(
       userId,
       trainings.map((t) => t.id),
@@ -976,14 +1395,22 @@ export class TrainingService {
       lessonCompleted: boolean;
     }>
   > {
-    if (role !== Role.FIELD_AGENT && role !== Role.CLIENT_ADMIN) {
+    const curriculumKey = await this.resolveCurriculumKey(userId, role);
+    if (!curriculumKey) {
       throw new BadRequestException('Exam is not available for this role');
     }
-    const trainings = await this.getActiveTrainingsForRole(role as TrainingTargetRole);
+    const trainings = await this.getActiveTrainingsForRole(curriculumKey);
     const training = trainings.find((t) => t.id === trainingId);
     if (!training) throw new NotFoundException('Training not found for your role');
 
-    await this.applyExpiryResets(userId, trainings);
+    const lifecycle = await this.getLifecycleForUser(userId, trainings);
+    if (lifecycle.phase === 'VALID') {
+      throw new BadRequestException(
+        'Certificate is still valid. Renewal exam is available only after expiry.',
+      );
+    }
+
+    await this.applyExpiryResets(userId, trainings, lifecycle);
     const progressMap = await this.getUserProgressMap(
       userId,
       trainings.map((t) => t.id),
@@ -1085,36 +1512,85 @@ export class TrainingService {
   private async applyExpiryResets(
     userId: string,
     trainings: Training[],
+    lifecycle?: Awaited<ReturnType<TrainingService['getLifecycleForUser']>>,
   ): Promise<void> {
     if (!trainings.length) return;
+    const life =
+      lifecycle || (await this.getLifecycleForUser(userId, trainings));
+
+    // Reset progress when certificate has expired (BUFFER or LOCKED) so renewal can start.
+    // During BUFFER modules stay unlocked via phase; after LOCKED user is gated.
+    if (life.phase !== 'BUFFER' && life.phase !== 'LOCKED') {
+      return;
+    }
+
     const ids = trainings.map((t) => t.id);
     const rows = await this.userTrainingRepo.find({
       where: { userId, trainingId: In(ids) },
     });
     const now = new Date();
     for (const userTraining of rows) {
-      if (
-        userTraining.isCompleted &&
-        userTraining.expiresAt &&
-        userTraining.expiresAt.getTime() <= now.getTime()
-      ) {
-        const expiredAt = userTraining.expiresAt;
-        const completedAt = userTraining.completedAt || now;
-        userTraining.isCompleted = false;
-        userTraining.expiresAt = null;
-        await this.userTrainingRepo.save(userTraining);
-        await this.historyRepo.save(
-          this.historyRepo.create({
-            userId,
-            trainingId: userTraining.trainingId,
-            certificateId: null,
-            completedAt,
-            expiresAt: expiredAt,
-            resetReason: 'DURATION_EXPIRED',
-          }),
-        );
-      }
+      if (!userTraining.isCompleted) continue;
+      // Only clear rows that belonged to the expired cycle (had expiresAt set)
+      if (!userTraining.expiresAt) continue;
+      if (userTraining.expiresAt.getTime() > now.getTime()) continue;
+
+      const expiredAt = userTraining.expiresAt;
+      const completedAt = userTraining.completedAt || now;
+      userTraining.isCompleted = false;
+      userTraining.expiresAt = null;
+      await this.userTrainingRepo.save(userTraining);
+      await this.historyRepo.save(
+        this.historyRepo.create({
+          userId,
+          trainingId: userTraining.trainingId,
+          certificateId: null,
+          completedAt,
+          expiresAt: expiredAt,
+          resetReason:
+            life.phase === 'BUFFER' ? 'DURATION_EXPIRED_BUFFER' : 'DURATION_EXPIRED',
+        }),
+      );
     }
+  }
+
+  private async getLifecycleForUser(
+    userId: string,
+    trainings: Training[],
+    bufferDays?: number,
+  ) {
+    const buf = bufferDays ?? (await this.getBufferDays());
+    const latest = await this.findLatestCertificate(
+      userId,
+      trainings.map((t) => t.id),
+    );
+    return resolvePhase({
+      hasCurriculum: trainings.length > 0,
+      validUntil: latest?.validUntil ?? null,
+      bufferDays: buf,
+    });
+  }
+
+  private async resolveCurriculumKey(
+    userId: string,
+    systemRole: string,
+  ): Promise<string | null> {
+    if (systemRole === Role.SUPER_ADMIN) return null;
+
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) return null;
+
+    // Prefer custom-role curriculum (Manager / HR / etc.)
+    if (user.customRoleId) {
+      const customTrainings = await this.getActiveTrainingsForRole(user.customRoleId);
+      if (customTrainings.length) return user.customRoleId;
+    }
+
+    // System-role curriculum (FIELD_AGENT, CLIENT_ADMIN, …)
+    const systemTrainings = await this.getActiveTrainingsForRole(systemRole);
+    if (systemTrainings.length) return systemRole;
+
+    return null;
   }
 
   private async getUserProgressMap(
@@ -1143,10 +1619,21 @@ export class TrainingService {
     });
     const now = Date.now();
     return (
-      rows.find(
-        (c) => !c.validUntil || c.validUntil.getTime() > now,
-      ) || null
+      rows.find((c) => !c.validUntil || c.validUntil.getTime() > now) || null
     );
+  }
+
+  private async findLatestCertificate(
+    userId: string,
+    trainingIds: string[],
+  ): Promise<TrainingCertificate | null> {
+    if (!trainingIds.length) return null;
+    const rows = await this.certificateRepo.find({
+      where: { userId, trainingId: In(trainingIds) },
+      order: { issuedAt: 'DESC' },
+      take: 1,
+    });
+    return rows[0] || null;
   }
 
   private async getActiveTrainingsForRole(
@@ -1175,6 +1662,222 @@ export class TrainingService {
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_RESET_DAYS;
   }
 
+  private async getResetDurationDaysForKey(roleKey: string): Promise<number> {
+    const map = await this.getRoleDurationMap();
+    const override = map[roleKey];
+    if (Number.isFinite(override) && override > 0) return Math.floor(override);
+    return this.getResetDurationDays();
+  }
+
+  private async getBufferDays(): Promise<number> {
+    const row = await this.settingsRepo.findOne({
+      where: { key: TRAINING_BUFFER_DAYS_KEY },
+    });
+    if (!row || !row.status) return DEFAULT_TRAINING_BUFFER_DAYS;
+    const n = Number(row.value);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : DEFAULT_TRAINING_BUFFER_DAYS;
+  }
+
+  private async getRoleDurationMap(): Promise<Record<string, number>> {
+    const row = await this.settingsRepo.findOne({
+      where: { key: TRAINING_ROLE_DURATION_KEY },
+    });
+    if (!row?.value) return {};
+    try {
+      const parsed = JSON.parse(row.value);
+      if (!parsed || typeof parsed !== 'object') return {};
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        const n = Number(v);
+        if (k && Number.isFinite(n) && n > 0) out[k] = Math.floor(n);
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  private async buildRoleDurationList(
+    map: Record<string, number>,
+    defaultDays: number,
+  ): Promise<Array<{ roleKey: string; roleLabel: string; durationDays: number }>> {
+    const keys = new Set<string>([
+      Role.FIELD_AGENT,
+      Role.CLIENT_ADMIN,
+      ...Object.keys(map),
+    ]);
+    const distinctRoles = await this.trainingRepo
+      .createQueryBuilder('t')
+      .select('DISTINCT t.role', 'role')
+      .getRawMany<{ role: string }>();
+    for (const r of distinctRoles) {
+      if (r.role) keys.add(r.role);
+    }
+
+    const rows: Array<{ roleKey: string; roleLabel: string; durationDays: number }> = [];
+    for (const key of keys) {
+      rows.push({
+        roleKey: key,
+        roleLabel: await this.roleLabel(key),
+        durationDays: map[key] ?? defaultDays,
+      });
+    }
+    rows.sort((a, b) => a.roleLabel.localeCompare(b.roleLabel));
+    return rows;
+  }
+
+  private async upsertSetting(
+    key: string,
+    value: string,
+    description: string,
+  ): Promise<void> {
+    let row = await this.settingsRepo.findOne({ where: { key } });
+    if (!row) {
+      row = this.settingsRepo.create({
+        key,
+        value,
+        description,
+        category: 'TRAINING',
+        status: true,
+      });
+    } else {
+      row.value = value;
+      row.status = true;
+      row.category = row.category || 'TRAINING';
+      row.description = row.description || description;
+    }
+    await this.settingsRepo.save(row);
+  }
+
+  private async maybeSendTrainingReminders(
+    userId: string,
+    certificate: TrainingCertificate | null,
+    lifecycle: ReturnType<typeof resolvePhase>,
+  ): Promise<void> {
+    if (!this.notificationService || !certificate?.validUntil) return;
+
+    const noticeDate = utcDateKey();
+    if (lifecycle.phase === 'VALID') {
+      const daysLeft = lifecycle.daysRemaining;
+      if (
+        daysLeft != null &&
+        daysLeft >= 1 &&
+        daysLeft <= DEFAULT_TRAINING_REMINDER_DAYS
+      ) {
+        await this.sendTrainingNoticeOnce({
+          userId,
+          certificateId: certificate.id,
+          noticeType: 'EXPIRY_REMINDER',
+          noticeDate,
+          daysRemaining: daysLeft,
+          title: 'Training certificate expiring soon',
+          body:
+            daysLeft === 1
+              ? 'Your training certificate expires tomorrow. Please renew after expiry.'
+              : `Your training certificate is due to expire in ${daysLeft} days.`,
+        });
+      }
+      return;
+    }
+
+    if (lifecycle.phase === 'BUFFER') {
+      const daysLeft = lifecycle.daysRemaining ?? 0;
+      await this.sendTrainingNoticeOnce({
+        userId,
+        certificateId: certificate.id,
+        noticeType: 'BUFFER_REMINDER',
+        noticeDate,
+        daysRemaining: daysLeft,
+        title: 'Training renewal buffer period',
+        body:
+          daysLeft <= 1
+            ? 'Your certificate has expired. Complete training today — modules will lock after the buffer period.'
+            : `Your certificate has expired. You have ${daysLeft} buffer day(s) left to renew (Skip is available). Modules stay enabled during the buffer.`,
+      });
+    }
+  }
+
+  private async sendTrainingNoticeOnce(input: {
+    userId: string;
+    certificateId: string;
+    noticeType: TrainingNoticeType;
+    noticeDate: string;
+    daysRemaining: number | null;
+    title: string;
+    body: string;
+  }): Promise<void> {
+    const existing = await this.noticeLogRepo.findOne({
+      where: {
+        userId: input.userId,
+        certificateId: input.certificateId,
+        noticeType: input.noticeType,
+        noticeDate: input.noticeDate,
+      },
+    });
+    if (existing) return;
+
+    try {
+      await this.noticeLogRepo.save(
+        this.noticeLogRepo.create({
+          userId: input.userId,
+          certificateId: input.certificateId,
+          noticeType: input.noticeType,
+          noticeDate: input.noticeDate,
+          daysRemaining: input.daysRemaining,
+        }),
+      );
+    } catch {
+      // Unique constraint race — another request already logged today
+      return;
+    }
+
+    try {
+      await this.notificationService?.sendSystemNotification({
+        userId: input.userId,
+        subject: input.title,
+        title: input.title,
+        messageText: input.body,
+        icon: 'warning',
+        ctaUrl: '/training',
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to send training notification to ${input.userId}: ${String(err)}`,
+      );
+    }
+  }
+
+  /** Daily sweep: send reminders for users approaching expiry or in buffer. */
+  async processDailyTrainingReminders(): Promise<{ processed: number }> {
+    const bufferDays = await this.getBufferDays();
+    const now = new Date();
+    const windowStart = addDays(now, -bufferDays - 1);
+    const windowEnd = addDays(now, DEFAULT_TRAINING_REMINDER_DAYS + 1);
+
+    const certs = await this.certificateRepo
+      .createQueryBuilder('c')
+      .where('c.valid_until IS NOT NULL')
+      .andWhere('c.valid_until BETWEEN :start AND :end', {
+        start: windowStart,
+        end: windowEnd,
+      })
+      .orderBy('c.issued_at', 'DESC')
+      .getMany();
+
+    const seen = new Set<string>();
+    let processed = 0;
+    for (const cert of certs) {
+      if (seen.has(cert.userId)) continue;
+      seen.add(cert.userId);
+      const user = await this.userRepo.findOne({ where: { id: cert.userId } });
+      if (!user) continue;
+      await this.resolveTrainingStatus(user.id, String(user.role));
+      processed += 1;
+    }
+    this.logger.log(`Training reminder sweep processed ${processed} users`);
+    return { processed };
+  }
+
   private buildCertificateNumber(): string {
     const stamp = new Date()
       .toISOString()
@@ -1184,9 +1887,13 @@ export class TrainingService {
     return `CERT-${stamp}-${rand}`;
   }
 
-  private roleLabel(role: string): string {
+  private async roleLabel(role: string): Promise<string> {
     if (role === Role.FIELD_AGENT) return 'Field Agent';
     if (role === Role.CLIENT_ADMIN) return 'Client Admin';
+    if (role === Role.CLIENT_USER) return 'Client User';
+    if (role === Role.INTERNAL_USER) return 'Internal User';
+    const custom = await this.roleRepo.findOne({ where: { id: role } });
+    if (custom?.name) return custom.name;
     return role;
   }
 }

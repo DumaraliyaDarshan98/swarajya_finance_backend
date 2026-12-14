@@ -13,19 +13,35 @@ export class TrainingUserController {
   constructor(private readonly trainingService: TrainingService) {}
 
   @Get('me/status')
-  @Roles(Role.FIELD_AGENT, Role.CLIENT_ADMIN, Role.CLIENT_USER, Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @Roles(
+    Role.FIELD_AGENT,
+    Role.CLIENT_ADMIN,
+    Role.CLIENT_USER,
+    Role.SUPER_ADMIN,
+    Role.INTERNAL_USER,
+  )
   getStatus(@Req() req: { user: AuthedUser }) {
     return this.trainingService.getAssignedTraining(req.user.sub, req.user.role);
   }
 
   @Get('me/assigned')
-  @Roles(Role.FIELD_AGENT, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(
+    Role.FIELD_AGENT,
+    Role.CLIENT_ADMIN,
+    Role.CLIENT_USER,
+    Role.INTERNAL_USER,
+  )
   getAssigned(@Req() req: { user: AuthedUser }) {
     return this.trainingService.getAssignedTraining(req.user.sub, req.user.role);
   }
 
   @Post('me/complete')
-  @Roles(Role.FIELD_AGENT, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(
+    Role.FIELD_AGENT,
+    Role.CLIENT_ADMIN,
+    Role.CLIENT_USER,
+    Role.INTERNAL_USER,
+  )
   complete(
     @Req() req: { user: AuthedUser },
     @Body() dto: CompleteTrainingVideoDto,
@@ -37,8 +53,24 @@ export class TrainingUserController {
     );
   }
 
+  @Post('me/skip')
+  @Roles(
+    Role.FIELD_AGENT,
+    Role.CLIENT_ADMIN,
+    Role.CLIENT_USER,
+    Role.INTERNAL_USER,
+  )
+  skip(@Req() req: { user: AuthedUser }) {
+    return this.trainingService.skipBufferTraining(req.user.sub, req.user.role);
+  }
+
   @Get('me/:trainingId/exam')
-  @Roles(Role.FIELD_AGENT, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(
+    Role.FIELD_AGENT,
+    Role.CLIENT_ADMIN,
+    Role.CLIENT_USER,
+    Role.INTERNAL_USER,
+  )
   getExam(
     @Req() req: { user: AuthedUser },
     @Param('trainingId') trainingId: string,
@@ -51,7 +83,12 @@ export class TrainingUserController {
   }
 
   @Post('me/:trainingId/exam/submit')
-  @Roles(Role.FIELD_AGENT, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(
+    Role.FIELD_AGENT,
+    Role.CLIENT_ADMIN,
+    Role.CLIENT_USER,
+    Role.INTERNAL_USER,
+  )
   submitExam(
     @Req() req: { user: AuthedUser },
     @Param('trainingId') trainingId: string,
@@ -66,7 +103,12 @@ export class TrainingUserController {
   }
 
   @Post('me/generate-certificate')
-  @Roles(Role.FIELD_AGENT, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(
+    Role.FIELD_AGENT,
+    Role.CLIENT_ADMIN,
+    Role.CLIENT_USER,
+    Role.INTERNAL_USER,
+  )
   generateCertificate(@Req() req: { user: AuthedUser }) {
     return this.trainingService.generateCertificate(req.user.sub, req.user.role);
   }

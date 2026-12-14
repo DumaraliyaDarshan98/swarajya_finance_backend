@@ -305,7 +305,9 @@ export class RolesService {
       }
     }
     if (toInsert.length) {
-      await this.rolePermissionRepo.insert(toInsert);
+      await this.rolePermissionRepo.insert(
+        toInsert as Parameters<typeof this.rolePermissionRepo.insert>[0],
+      );
     }
   }
 

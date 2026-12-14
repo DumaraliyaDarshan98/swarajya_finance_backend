@@ -17,6 +17,11 @@ export class JobApplication {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
+  /** Public 6-digit applicant / application reference (shown in email + admin UI). */
+  @Index({ unique: true })
+  @Column({ name: 'application_number', type: 'varchar', length: 6 })
+  applicationNumber: string;
+
   @Column({ name: 'full_name', type: 'varchar', length: 150 })
   fullName: string;
 

@@ -54,7 +54,7 @@ export class JobApplicationService {
     resumeOriginalName: string;
     resumeMimeType?: string | null;
     resumeSizeBytes?: number | null;
-  }): Promise<APIResponseInterface<{ id: string }>> {
+  }): Promise<APIResponseInterface<{ id: string; applicationNumber: string }>> {
     const fullName = input.fullName?.trim();
     const email = input.email?.trim().toLowerCase();
     const mobileNumber = input.mobileNumber?.trim();
@@ -132,7 +132,11 @@ export class JobApplicationService {
       );
     }
 
+    const applicationNumber = await this.generateUniqueApplicationNumber();
+    const positionTitle = (position.title || '').trim() || 'open';
+
     const row = this.repo.create({
+      applicationNumber,
       fullName,
       email,
       mobileNumber: mobileNumber.replace(/\s+/g, ''),
@@ -158,7 +162,8 @@ export class JobApplicationService {
       await this.mailService.sendJobApplicationReceived({
         email: saved.email,
         name: saved.fullName,
-        applicationId: saved.id,
+        applicationId: saved.applicationNumber,
+        positionTitle,
         mobileNumber: saved.mobileNumber,
         skill: saved.skill,
         resumeName: saved.resumeOriginalName,
@@ -174,8 +179,20 @@ export class JobApplicationService {
     return {
       code: HttpStatus.CREATED,
       message: 'Application submitted successfully. Our team will contact you soon.',
-      data: { id: saved.id },
+      data: { id: saved.id, applicationNumber: saved.applicationNumber },
     };
+  }
+
+  /** Generate a unique 6-digit application number (100000–999999). */
+  private async generateUniqueApplicationNumber(): Promise<string> {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      const exists = await this.repo.exist({ where: { applicationNumber: code } });
+      if (!exists) return code;
+    }
+    throw new BadRequestException(
+      'Unable to generate application ID. Please try again.',
+    );
   }
 
   async findAll(
@@ -200,6 +217,7 @@ export class JobApplicationService {
       const q = `%${query.search.trim()}%`;
       qb.andWhere(
         `(j.fullName LIKE :q OR j.email LIKE :q OR j.mobileNumber LIKE :q OR j.skill LIKE :q
+          OR j.applicationNumber LIKE :q
           OR j.designation LIKE :q OR j.department LIKE :q OR j.location LIKE :q
           OR j.city LIKE :q OR j.state LIKE :q OR j.pincode LIKE :q OR j.fullAddress LIKE :q
           OR hp.title LIKE :q)`,

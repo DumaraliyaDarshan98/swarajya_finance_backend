@@ -276,6 +276,9 @@ export class UsersService {
       ),
       postGraduateCertUrl: this.normalizeNullableString(dto.postGraduateCertUrl),
       additionalCertUrl: this.normalizeNullableString(dto.additionalCertUrl),
+      salaryStructure: dto.salaryStructure
+        ? ({ ...dto.salaryStructure } as object)
+        : null,
     });
     const saved = await this.repo.save(user);
 
@@ -633,6 +636,11 @@ export class UsersService {
       user.additionalCertUrl = this.normalizeNullableString(
         dto.additionalCertUrl,
       );
+    if (dto.salaryStructure !== undefined) {
+      user.salaryStructure = dto.salaryStructure
+        ? ({ ...dto.salaryStructure } as object)
+        : null;
+    }
     const saved = await this.repo.save(user);
     const { password, resetToken, resetTokenExpiry, ...safe } = saved;
     return {

@@ -182,6 +182,10 @@ export class User {
   })
   additionalCertUrl: string | null;
 
+  /** Employee salary structure (CTC, earnings, deductions). */
+  @Column({ name: 'salary_structure', type: 'json', nullable: true })
+  salaryStructure: object | null;
+
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 

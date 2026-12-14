@@ -49,7 +49,7 @@ export class TrainingCertificate {
   @Column({ name: 'training_title', type: 'varchar', length: 200 })
   trainingTitle: string;
 
-  @Column({ name: 'role', type: 'varchar', length: 30 })
+  @Column({ name: 'role', type: 'varchar', length: 64 })
   role: string;
 
   @Column({ name: 'issued_at', type: 'datetime' })

@@ -7,8 +7,11 @@ import {
   IsEnum,
   IsUUID,
   Matches,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { Role } from '../../../common/enums/role.enum';
+import { SalaryStructureDto } from './salary-structure.dto';
 
 export class CreateInternalUserDto {
   @IsString()
@@ -133,4 +136,9 @@ export class CreateInternalUserDto {
   @IsOptional()
   @IsString()
   additionalCertUrl?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SalaryStructureDto)
+  salaryStructure?: SalaryStructureDto;
 }

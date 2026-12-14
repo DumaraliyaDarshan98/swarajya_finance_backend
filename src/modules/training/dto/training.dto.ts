@@ -2,7 +2,6 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
-  IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
@@ -22,8 +21,11 @@ const YOUTUBE_URL_REGEX =
   /^(https?:\/\/)?(www\.|m\.)?(youtube\.com\/(watch\?v=|embed\/|shorts\/|live\/)|youtu\.be\/)[\w\-?=&%.]+$/i;
 
 export class CreateTrainingDto {
-  @IsIn(['FIELD_AGENT', 'CLIENT_ADMIN'])
-  role: 'FIELD_AGENT' | 'CLIENT_ADMIN';
+  /** System role code or custom role UUID. */
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  role: string;
 
   @IsString()
   @IsNotEmpty()
@@ -72,12 +74,28 @@ export class CreateTrainingDto {
   @Min(0)
   @Max(100)
   failMarks?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(3650)
+  durationDays?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(90)
+  bufferDays?: number;
 }
 
 export class UpdateTrainingDto {
   @IsOptional()
-  @IsIn(['FIELD_AGENT', 'CLIENT_ADMIN'])
-  role?: 'FIELD_AGENT' | 'CLIENT_ADMIN';
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  role?: string;
 
   @IsOptional()
   @IsString()
@@ -128,6 +146,20 @@ export class UpdateTrainingDto {
   @Min(0)
   @Max(100)
   failMarks?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(3650)
+  durationDays?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(90)
+  bufferDays?: number;
 }
 
 export class UpdateTrainingStatusDto {
@@ -135,11 +167,42 @@ export class UpdateTrainingStatusDto {
   isActive: boolean;
 }
 
-export class UpdateTrainingResetConfigDto {
+export class RoleDurationDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  roleKey: string;
+
   @Type(() => Number)
   @IsNumber()
   @Min(1)
+  @Max(3650)
   durationDays: number;
+}
+
+export class UpdateTrainingResetConfigDto {
+  /** Default duration (fallback when a role has no override). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(3650)
+  durationDays?: number;
+
+  /** Optional per-role certificate validity overrides. */
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => RoleDurationDto)
+  roleDurations?: RoleDurationDto[];
+
+  /** Grace days after expiry before hard lock (default 5). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(90)
+  bufferDays?: number;
 }
 
 export class CompleteTrainingVideoDto {
