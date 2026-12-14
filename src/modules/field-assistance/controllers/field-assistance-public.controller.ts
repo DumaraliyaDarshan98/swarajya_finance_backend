@@ -13,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
-import { join } from 'path';
+import { join, extname } from 'path';
 import { randomUUID } from 'crypto';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'fs';
 import type { Request as ExpressRequest } from 'express';
@@ -25,16 +25,38 @@ const UPLOAD_DIR = join(process.cwd(), 'uploads', 'users', 'documents');
 const MAX_SIZE = 5 * 1024 * 1024;
 const ALLOWED_MIMES = [
   'application/pdf',
+  'application/x-pdf',
   'image/jpeg',
   'image/png',
   'image/gif',
   'image/webp',
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/octet-stream',
 ];
+const ALLOWED_EXTENSIONS = new Set([
+  '.pdf',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.gif',
+  '.webp',
+  '.doc',
+  '.docx',
+]);
 
 function sanitizeFilename(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
+}
+
+function isAllowedUploadFile(file: {
+  originalname?: string;
+  mimetype?: string;
+}): boolean {
+  const ext = extname(file.originalname || '').toLowerCase();
+  if (ALLOWED_EXTENSIONS.has(ext)) return true;
+  const mime = String(file.mimetype || '').toLowerCase();
+  return !!mime && ALLOWED_MIMES.includes(mime);
 }
 
 @Controller('field-assistants')
@@ -65,7 +87,7 @@ export class FieldAssistancePublicController {
         },
       }),
       fileFilter: (_req, file, cb) => {
-        if (!file.mimetype || !ALLOWED_MIMES.includes(file.mimetype)) {
+        if (!isAllowedUploadFile(file)) {
           return cb(
             new BadRequestException('Invalid file type. Allowed: PDF, images, Word docs.'),
             false,
