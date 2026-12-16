@@ -105,7 +105,9 @@ export class PhysicalVerificationAutoAssignService {
       .join(', ');
   }
 
-  private readMeta(visit: PhysicalVerificationVisit): VisitAutoAssignMeta {
+  private readMeta(visit: PhysicalVerificationVisit): Required<
+    Pick<VisitAutoAssignMeta, 'declinedAgentUserIds' | 'attempts'>
+  > & { lastSkipReason: string | null } {
     return {
       declinedAgentUserIds: [...(visit.autoAssignMeta?.declinedAgentUserIds ?? [])],
       attempts: Number(visit.autoAssignMeta?.attempts ?? 0) || 0,
@@ -115,7 +117,11 @@ export class PhysicalVerificationAutoAssignService {
 
   private async saveMeta(
     visit: PhysicalVerificationVisit,
-    meta: VisitAutoAssignMeta,
+    meta: {
+      declinedAgentUserIds: string[];
+      attempts: number;
+      lastSkipReason?: string | null;
+    },
   ): Promise<void> {
     visit.autoAssignMeta = {
       declinedAgentUserIds: meta.declinedAgentUserIds,
