@@ -279,6 +279,12 @@ export class UsersService {
       salaryStructure: dto.salaryStructure
         ? ({ ...dto.salaryStructure } as object)
         : null,
+      joiningDate: dto.joiningDate ? dto.joiningDate.slice(0, 10) : null,
+      // New internal users must accept role-wise Offer Letter on first login (when pack exists).
+      isAcceptOfferLetter: false,
+      offerAcceptedAt: null,
+      offerAcceptedPackId: null,
+      offerAcceptedPackVersion: null,
     });
     const saved = await this.repo.save(user);
 
@@ -589,7 +595,19 @@ export class UsersService {
           await this.validateInternalCustomRole(dto.customRoleId);
         }
       }
-      user.customRoleId = dto.customRoleId || null;
+      const previousRoleId = user.customRoleId;
+      const nextRoleId = dto.customRoleId || null;
+      user.customRoleId = nextRoleId;
+      // Role change → require re-acceptance of the new role's Offer Letter pack.
+      if (
+        user.role === Role.INTERNAL_USER &&
+        previousRoleId !== nextRoleId
+      ) {
+        user.isAcceptOfferLetter = false;
+        user.offerAcceptedAt = null;
+        user.offerAcceptedPackId = null;
+        user.offerAcceptedPackVersion = null;
+      }
     }
 
     if (dto.isActive != null) user.isActive = dto.isActive;
@@ -639,6 +657,11 @@ export class UsersService {
     if (dto.salaryStructure !== undefined) {
       user.salaryStructure = dto.salaryStructure
         ? ({ ...dto.salaryStructure } as object)
+        : null;
+    }
+    if (dto.joiningDate !== undefined) {
+      user.joiningDate = dto.joiningDate
+        ? String(dto.joiningDate).slice(0, 10)
         : null;
     }
     const saved = await this.repo.save(user);

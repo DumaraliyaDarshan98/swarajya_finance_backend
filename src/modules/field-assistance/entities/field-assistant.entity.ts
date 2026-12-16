@@ -187,6 +187,10 @@ export class FieldAssistant {
   @Column({ name: 'remarks', type: 'text', nullable: true })
   remarks: string | null;
 
+  /** Monthly salary structure (same shape as internal user salaryStructure) */
+  @Column({ name: 'salary_structure', type: 'json', nullable: true })
+  salaryStructure: object | null;
+
   @Column({ name: 'is_accept_term_and_condition', type: 'boolean', default: false })
   isAcceptTermAndCondition: boolean;
 

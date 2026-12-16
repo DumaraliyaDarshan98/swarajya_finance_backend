@@ -10,6 +10,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { SalaryStructureDto } from '../../user/dto/salary-structure.dto';
 
 class ContactDto {
   @ValidateIf((o) => typeof o.mobile === 'string' && o.mobile.trim() !== '')
@@ -356,5 +357,10 @@ export class UpsertFieldAssistantDto {
   @IsOptional()
   @IsString()
   remarks?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SalaryStructureDto)
+  salaryStructure?: SalaryStructureDto | null;
 }
 

@@ -302,6 +302,7 @@ export class FieldAssistanceService {
       reportingManager: dto.reportingManager ?? null,
       joiningDate: dto.joiningDate ?? null,
       remarks: dto.remarks ?? null,
+      salaryStructure: dto.salaryStructure ?? null,
 
       addresses: (dto.addresses || []).map((a) =>
         Object.assign(new FieldAssistantAddress(), {
@@ -637,6 +638,9 @@ export class FieldAssistanceService {
     fa.reportingManager = dto.reportingManager ?? null;
     fa.joiningDate = dto.joiningDate ?? null;
     fa.remarks = dto.remarks ?? null;
+    if (dto.salaryStructure !== undefined) {
+      fa.salaryStructure = dto.salaryStructure ?? null;
+    }
   }
 
   /**

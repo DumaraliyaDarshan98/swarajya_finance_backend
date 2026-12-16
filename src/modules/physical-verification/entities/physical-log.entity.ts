@@ -15,6 +15,8 @@ export type PhysicalLogAction =
   | 'AGENT_ASSIGNED'
   | 'AGENT_REASSIGNED'
   | 'AGENT_DECLINED'
+  | 'AUTO_ASSIGNED'
+  | 'AUTO_ASSIGN_SKIPPED'
   | 'TRIP_STARTED'
   | 'TRIP_ENDED'
   | 'AGENT_DRAFT_SAVED'

@@ -678,7 +678,13 @@ export class PhysicalVerificationService {
   async submit(
     id: string,
     user: AuthedUser,
-  ): Promise<APIResponseInterface<PhysicalVerification>> {
+  ): Promise<
+    APIResponseInterface<PhysicalVerification> & {
+      assignment?: Awaited<
+        ReturnType<PhysicalVerificationAutoAssignService['autoAssignVisitsForParent']>
+      >;
+    }
+  > {
     const record = await this.findOwned(id, user);
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('Verification is already completed');
@@ -699,14 +705,55 @@ export class PhysicalVerificationService {
       user.sub,
       { visitCount: withVisits.length },
     );
+
+    const parentForAssign = refreshed ?? saved;
+    const assignment = await this.autoAssignService.autoAssignVisitsForParent(
+      parentForAssign,
+      user,
+    );
+    if (assignment.assigned.length) {
+      await this.addLog(
+        saved.id,
+        'AUTO_ASSIGNED',
+        `Auto-assigned ${assignment.assigned.length} visit(s): ${assignment.assigned
+          .map((a) => a.agentName)
+          .join(', ')}`,
+        user.sub,
+        { assigned: assignment.assigned },
+      );
+    }
+    if (assignment.skipped.length) {
+      await this.addLog(
+        saved.id,
+        'AUTO_ASSIGN_SKIPPED',
+        `Needs manual assign (${assignment.skipped.length} visit(s)): ${assignment.skipped
+          .map((s) => s.reason)
+          .join('; ')}`,
+        user.sub,
+        { skipped: assignment.skipped },
+      );
+    }
+
+    const visitsAfter = await this.visitService.getVisitsForParentId(saved.id);
+    await this.syncParentFromVisits(saved.id);
+    const finalRecord = await this.repo.findOne({ where: { id: saved.id } });
+
     console.log('[TELEPHONY] Submit success — triggering INITIAL_SUBMISSION call for case:', saved.id);
     this.telephonyService.triggerInitialSubmissionCall(saved.id, user.sub);
+
+    const message = assignment.assigned.length
+      ? `Submitted and auto-assigned ${assignment.assigned.length} visit(s)`
+      : assignment.skipped.length
+        ? 'Submitted. Some visits need manual field agent assignment.'
+        : 'Physical verification submitted for field processing';
+
     return {
       code: HttpStatus.OK,
-      message: 'Physical verification submitted for field processing',
-      data: { ...(refreshed ?? saved), visits: withVisits } as PhysicalVerification & {
+      message,
+      data: { ...(finalRecord ?? refreshed ?? saved), visits: visitsAfter } as PhysicalVerification & {
         visits: PhysicalVerificationVisit[];
       },
+      assignment,
     };
   }
 
@@ -1374,16 +1421,13 @@ export class PhysicalVerificationService {
       };
     }
 
-    await this.submit(record.id, user);
-    const parent = await this.repo.findOne({ where: { id: record.id } });
-    if (!parent) {
-      throw new NotFoundException('Physical verification not found after submit');
-    }
-    const assignment = await this.autoAssignService.autoAssignVisitsForParent(
-      parent,
-      user,
-    );
+    const submitted = await this.submit(record.id, user);
     const refreshed = await this.getById(record.id, user);
+    const assignment = submitted.assignment ?? {
+      assigned: [],
+      skipped: [],
+      candidates: [],
+    };
     return {
       code: HttpStatus.OK,
       message: assignment.assigned.length
@@ -1392,7 +1436,7 @@ export class PhysicalVerificationService {
             .join(', ')}`
         : 'Case submitted. No available field agent for auto-assign — Super Admin can assign manually.',
       data: {
-        record: refreshed.data ?? parent,
+        record: refreshed.data ?? submitted.data!,
         assignment,
       },
     };
@@ -1409,22 +1453,173 @@ export class PhysicalVerificationService {
       >;
     }>
   > {
-    await this.submit(id, user);
-    const parent = await this.repo.findOne({ where: { id } });
-    if (!parent) {
-      throw new NotFoundException('Physical verification not found after submit');
-    }
-    const assignment = await this.autoAssignService.autoAssignVisitsForParent(
-      parent,
-      user,
-    );
+    const submitted = await this.submit(id, user);
     const refreshed = await this.getById(id, user);
+    const assignment = submitted.assignment ?? {
+      assigned: [],
+      skipped: [],
+      candidates: [],
+    };
     return {
       code: HttpStatus.OK,
       message: assignment.assigned.length
         ? `Submitted and auto-assigned (${assignment.assigned.length} visit(s))`
-        : 'Submitted. Auto-assign found no available agents.',
+        : 'Submitted. Auto-assign found no available agents — Super Admin can assign manually.',
+      data: { record: refreshed.data ?? submitted.data!, assignment },
+    };
+  }
+
+  async reAutoAssignParent(
+    id: string,
+    user: AuthedUser,
+  ): Promise<
+    APIResponseInterface<{
+      record: PhysicalVerification;
+      assignment: Awaited<
+        ReturnType<PhysicalVerificationAutoAssignService['autoAssignVisitsForParent']>
+      >;
+    }>
+  > {
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can re-auto-assign');
+    }
+    const parent = await this.repo.findOne({ where: { id } });
+    if (!parent) throw new NotFoundException('Physical verification not found');
+    if (parent.status === 'REPORT_GENERATED') {
+      throw new BadRequestException('Completed verifications cannot be modified');
+    }
+
+    const assignment = await this.autoAssignService.autoAssignVisitsForParent(
+      parent,
+      user,
+      { force: true },
+    );
+    if (assignment.assigned.length) {
+      await this.addLog(
+        id,
+        'AUTO_ASSIGNED',
+        `Re-auto-assigned ${assignment.assigned.length} visit(s): ${assignment.assigned
+          .map((a) => a.agentName)
+          .join(', ')}`,
+        user.sub,
+        { assigned: assignment.assigned },
+      );
+    }
+    if (assignment.skipped.length) {
+      await this.addLog(
+        id,
+        'AUTO_ASSIGN_SKIPPED',
+        `Re-auto-assign skipped: ${assignment.skipped.map((s) => s.reason).join('; ')}`,
+        user.sub,
+        { skipped: assignment.skipped },
+      );
+    }
+
+    const refreshed = await this.getById(id, user);
+    return {
+      code: HttpStatus.OK,
+      message: assignment.assigned.length
+        ? `Auto-assigned ${assignment.assigned.length} visit(s)`
+        : 'No eligible agent — visits left for manual assign',
       data: { record: refreshed.data ?? parent, assignment },
+    };
+  }
+
+  async reAutoAssignVisit(
+    visitId: string,
+    user: AuthedUser,
+  ): Promise<
+    APIResponseInterface<{
+      visit: PhysicalVerificationVisit;
+      assignment: Awaited<
+        ReturnType<PhysicalVerificationAutoAssignService['autoAssignSingleVisit']>
+      >;
+    }>
+  > {
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can re-auto-assign');
+    }
+    const assignment = await this.autoAssignService.autoAssignSingleVisit(
+      visitId,
+      user,
+      { force: true },
+    );
+    const visit = await this.visitService.getVisitById(visitId, user);
+    if (assignment.assigned.length) {
+      await this.addLog(
+        visit.data!.physicalVerificationId,
+        'AUTO_ASSIGNED',
+        `Re-auto-assigned visit to ${assignment.assigned[0].agentName}`,
+        user.sub,
+        { assigned: assignment.assigned, visitId },
+      );
+    }
+    return {
+      code: HttpStatus.OK,
+      message: assignment.assigned.length
+        ? `Auto-assigned to ${assignment.assigned[0].agentName}`
+        : assignment.skipped[0]?.reason || 'No eligible agent',
+      data: { visit: visit.data!, assignment },
+    };
+  }
+
+  async declineVisitAndRequeue(
+    visitId: string,
+    user: AuthedUser,
+  ): Promise<
+    APIResponseInterface<PhysicalVerificationVisit> & {
+      requeue?: Awaited<
+        ReturnType<PhysicalVerificationAutoAssignService['requeueAfterDecline']>
+      >;
+    }
+  > {
+    const declined = await this.visitService.declineVisitAssignment(visitId, user);
+    const declinedAgentUserId = declined.declinedAgentUserId;
+    if (!declinedAgentUserId || !declined.data) {
+      return declined;
+    }
+
+    // System actor for requeue so assignVisitAgentSystem is allowed
+    const systemActor: AuthedUser = {
+      role: Role.SUPER_ADMIN,
+      sub: user.sub,
+    };
+    const requeue = await this.autoAssignService.requeueAfterDecline(
+      visitId,
+      declinedAgentUserId,
+      systemActor,
+    );
+
+    if (requeue.assigned.length) {
+      await this.addLog(
+        declined.data.physicalVerificationId,
+        'AUTO_ASSIGNED',
+        `Re-auto-assigned after decline to ${requeue.assigned[0].agentName}`,
+        user.sub,
+        { assigned: requeue.assigned, visitId, previousAgentUserId: declinedAgentUserId },
+      );
+    } else if (requeue.skipped.length) {
+      await this.addLog(
+        declined.data.physicalVerificationId,
+        'AUTO_ASSIGN_SKIPPED',
+        `After decline: ${requeue.skipped[0].reason}`,
+        user.sub,
+        { skipped: requeue.skipped, visitId },
+      );
+    }
+
+    const refreshed = await this.visitService.getVisitById(visitId, {
+      role: Role.SUPER_ADMIN,
+      sub: user.sub,
+    });
+
+    return {
+      code: HttpStatus.OK,
+      message: requeue.assigned.length
+        ? 'Visit declined — reassigned to next available agent'
+        : 'Visit declined — awaiting manual assign',
+      data: refreshed.data ?? declined.data,
+      requeue,
     };
   }
 }

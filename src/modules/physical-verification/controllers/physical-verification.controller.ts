@@ -195,7 +195,16 @@ export class PhysicalVerificationController {
     @Param('visitId') visitId: string,
     @Request() req: AuthedReq,
   ) {
-    return this.visitService.declineVisitAssignment(visitId, req.user);
+    return this.service.declineVisitAndRequeue(visitId, req.user);
+  }
+
+  @Post('visits/:visitId/re-auto-assign')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  reAutoAssignVisit(
+    @Param('visitId') visitId: string,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.reAutoAssignVisit(visitId, req.user);
   }
 
   @Post('visits/:visitId/field-upload')
@@ -305,6 +314,12 @@ export class PhysicalVerificationController {
   @RequirePermissions('VERIFICATION', 'EDIT', 'ADD')
   submitAndAssign(@Param('id') id: string, @Request() req: AuthedReq) {
     return this.service.submitAndAutoAssign(id, req.user);
+  }
+
+  @Post(':id/re-auto-assign')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  reAutoAssignParent(@Param('id') id: string, @Request() req: AuthedReq) {
+    return this.service.reAutoAssignParent(id, req.user);
   }
 
   @Post(':id/submit')

@@ -46,6 +46,14 @@ export class PhysicalVerificationMis {
   @Column({ name: 'decided_at', type: 'timestamp', nullable: true })
   decidedAt: Date | null;
 
+  /** Set when included in a monthly client invoice (prevents double billing). */
+  @Column({ name: 'invoice_id', type: 'uuid', nullable: true })
+  @Index()
+  invoiceId: string | null;
+
+  @Column({ name: 'billed_at', type: 'datetime', nullable: true })
+  billedAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

@@ -8,6 +8,7 @@ import {
   Matches,
   IsBoolean,
   ValidateNested,
+  IsDateString,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Role } from '../../../common/enums/role.enum';
@@ -138,4 +139,8 @@ export class UpdateInternalUserDto {
   @ValidateNested()
   @Type(() => SalaryStructureDto)
   salaryStructure?: SalaryStructureDto;
+
+  @IsOptional()
+  @IsDateString()
+  joiningDate?: string | null;
 }

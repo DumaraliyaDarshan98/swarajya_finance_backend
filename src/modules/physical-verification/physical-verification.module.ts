@@ -15,6 +15,7 @@ import { PhysicalFormTemplateController } from './controllers/physical-form-temp
 import { PhysicalVerificationMisController } from './controllers/physical-verification-mis.controller';
 import { User } from '../user/entities/user.entity';
 import { FieldAssistant } from '../field-assistance/entities/field-assistant.entity';
+import { FieldAssistantAddress } from '../field-assistance/entities/field-assistant-address.entity';
 import { FieldAgentAttendance } from '../field-agent-attendance/entities/field-agent-attendance.entity';
 import { ClientBillingConfig } from '../billing/entities/client-billing-config.entity';
 import { PhysicalVerificationType } from '../physical-masters/entities/physical-verification-type.entity';
@@ -36,6 +37,7 @@ import { PhysicalVerificationAutoAssignService } from './services/physical-verif
       PhysicalVerificationMis,
       User,
       FieldAssistant,
+      FieldAssistantAddress,
       FieldAgentAttendance,
       ClientBillingConfig,
       PhysicalVerificationType,

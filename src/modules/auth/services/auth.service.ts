@@ -118,6 +118,9 @@ export class AuthService {
       fieldAgentId?: string | null;
       isAcceptTermAndCondition?: boolean;
     } | null = null;
+    let internalOfferProfile: {
+      isAcceptOfferLetter?: boolean;
+    } | null = null;
     if (user.role === Role.FIELD_AGENT) {
       const fa = await this.fieldAssistanceService.findByUserId(user.id);
       if (!fa || fa.status !== 'Active') {
@@ -144,6 +147,11 @@ export class AuthService {
       fieldAgentProfile = {
         fieldAgentId: fa.fieldAgentId,
         isAcceptTermAndCondition: !!fa.isAcceptTermAndCondition,
+      };
+    }
+    if (user.role === Role.INTERNAL_USER) {
+      internalOfferProfile = {
+        isAcceptOfferLetter: !!user.isAcceptOfferLetter,
       };
     }
 
@@ -195,6 +203,7 @@ export class AuthService {
         user: {
           ...userSafe,
           ...fieldAgentProfile,
+          ...internalOfferProfile,
           trainingRequired: trainingStatus.required && !trainingStatus.completed,
           trainingCompleted: trainingStatus.completed,
         },

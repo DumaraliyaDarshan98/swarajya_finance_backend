@@ -120,6 +120,11 @@ export class MailService implements OnModuleInit {
     subject: string,
     template: string,
     data: MailTemplateData = {},
+    attachments?: Array<{
+      filename: string;
+      content: Buffer | string;
+      contentType?: string;
+    }>,
   ) {
     try {
       const html = this.compileTemplate(template, {
@@ -133,6 +138,7 @@ export class MailService implements OnModuleInit {
         to,
         subject,
         html,
+        attachments: attachments?.length ? attachments : undefined,
       });
 
       this.logger.log(`Email sent template=${template} to=${to}`);
@@ -143,6 +149,34 @@ export class MailService implements OnModuleInit {
       );
       throw new InternalServerErrorException('Mail sending failed');
     }
+  }
+
+  async sendInvoiceEmail(
+    to: string,
+    clientName: string,
+    invoiceNumber: string,
+    billingLabel: string,
+    totalAmount: string,
+    pdfBuffer: Buffer,
+  ) {
+    return this.sendMail(
+      to,
+      `Invoice ${invoiceNumber} — ${billingLabel}`,
+      'generic-notification',
+      {
+        name: clientName,
+        title: `Invoice ${invoiceNumber}`,
+        message: `Please find attached your invoice for ${billingLabel}. Total payable: ${totalAmount}.`,
+        preheader: `Invoice ${invoiceNumber} attached`,
+      },
+      [
+        {
+          filename: `${invoiceNumber}.pdf`,
+          content: pdfBuffer,
+          contentType: 'application/pdf',
+        },
+      ],
+    );
   }
 
   /* ===================== USE CASES ===================== */

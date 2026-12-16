@@ -39,6 +39,10 @@ import { DepartmentsModule } from './modules/departments/departments.module';
 import { DesignationsModule } from './modules/designations/designations.module';
 import { HiringPositionsModule } from './modules/hiring-positions/hiring-positions.module';
 import { PhysicalMastersModule } from './modules/physical-masters/physical-masters.module';
+import { OfferLetterModule } from './modules/offer-letter/offer-letter.module';
+import { InternalUserAttendanceModule } from './modules/internal-user-attendance/internal-user-attendance.module';
+import { FinanceModule } from './modules/finance/finance.module';
+import { PayrollPolicyModule } from './modules/payroll-policy/payroll-policy.module';
 
 @Module({
   imports: [
@@ -94,6 +98,10 @@ import { PhysicalMastersModule } from './modules/physical-masters/physical-maste
     DesignationsModule,
     HiringPositionsModule,
     PhysicalMastersModule,
+    OfferLetterModule,
+    InternalUserAttendanceModule,
+    FinanceModule,
+    PayrollPolicyModule,
   ],
   controllers: [AppController],
   providers: [

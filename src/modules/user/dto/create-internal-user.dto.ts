@@ -8,6 +8,7 @@ import {
   IsUUID,
   Matches,
   ValidateNested,
+  IsDateString,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Role } from '../../../common/enums/role.enum';
@@ -141,4 +142,8 @@ export class CreateInternalUserDto {
   @ValidateNested()
   @Type(() => SalaryStructureDto)
   salaryStructure?: SalaryStructureDto;
+
+  @IsOptional()
+  @IsDateString()
+  joiningDate?: string;
 }

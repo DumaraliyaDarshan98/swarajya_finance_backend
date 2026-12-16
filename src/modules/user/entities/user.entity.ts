@@ -186,6 +186,47 @@ export class User {
   @Column({ name: 'salary_structure', type: 'json', nullable: true })
   salaryStructure: object | null;
 
+  /** Joining date (YYYY-MM-DD) — used for paid-leave entitlement pro-rata. */
+  @Column({ name: 'joining_date', type: 'date', nullable: true })
+  joiningDate: string | null;
+
+  /**
+   * Internal User Offer Letter acceptance (role-wise dynamic pack).
+   * Field Agent terms remain on field_assistants — do not reuse this flag for FA.
+   */
+  /**
+   * Last interactive activity (API / heartbeat) for Internal User attendance automation.
+   * Updated with throttle — not every background poll.
+   */
+  @Column({ name: 'last_activity_at', type: 'datetime', nullable: true })
+  lastActivityAt: Date | null;
+
+  @Column({
+    name: 'is_accept_offer_letter',
+    type: 'boolean',
+    default: false,
+  })
+  isAcceptOfferLetter: boolean;
+
+  @Column({ name: 'offer_accepted_at', type: 'datetime', nullable: true })
+  offerAcceptedAt: Date | null;
+
+  @Column({
+    name: 'offer_accepted_pack_id',
+    type: 'varchar',
+    length: 36,
+    nullable: true,
+  })
+  offerAcceptedPackId: string | null;
+
+  @Column({
+    name: 'offer_accepted_pack_version',
+    type: 'varchar',
+    length: 32,
+    nullable: true,
+  })
+  offerAcceptedPackVersion: string | null;
+
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 

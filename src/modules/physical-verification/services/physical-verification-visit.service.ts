@@ -801,7 +801,11 @@ export class PhysicalVerificationVisitService {
   async declineVisitAssignment(
     visitId: string,
     user: AuthedUser,
-  ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
+  ): Promise<
+    APIResponseInterface<PhysicalVerificationVisit> & {
+      declinedAgentUserId?: string | null;
+    }
+  > {
     if (user.role !== Role.FIELD_AGENT) {
       throw new ForbiddenException('Only field agents can decline assigned visits');
     }
@@ -813,6 +817,7 @@ export class PhysicalVerificationVisitService {
     }
 
     const agentName = visit.assignedFieldAgentName;
+    const declinedAgentUserId = visit.assignedFieldAgentUserId;
     visit.assignedFieldAgentUserId = null;
     visit.assignedFieldAgentName = null;
     visit.assignedAt = null;
@@ -832,13 +837,14 @@ export class PhysicalVerificationVisitService {
       'AGENT_DECLINED',
       `${performerName ?? agentName ?? 'Field agent'} removed ${label} visit from their assigned list`,
       user.sub,
-      { addressType: visit.addressType },
+      { addressType: visit.addressType, declinedAgentUserId },
     );
 
     return {
       code: HttpStatus.OK,
       message: 'Visit removed from your list successfully',
       data: saved,
+      declinedAgentUserId,
     };
   }
 

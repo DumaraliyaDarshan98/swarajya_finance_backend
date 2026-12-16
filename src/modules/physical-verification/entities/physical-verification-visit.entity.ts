@@ -18,6 +18,12 @@ import type {
   VisitFieldAgentSubmission,
 } from '../interfaces/physical-verification-visit.interface';
 
+export type VisitAutoAssignMeta = {
+  declinedAgentUserIds?: string[];
+  attempts?: number;
+  lastSkipReason?: string | null;
+};
+
 @Entity('physical_verification_visits')
 export class PhysicalVerificationVisit {
   @PrimaryGeneratedColumn('uuid')
@@ -76,6 +82,10 @@ export class PhysicalVerificationVisit {
 
   @Column({ name: 'form_auto_approved', type: 'boolean', default: false })
   formAutoApproved: boolean;
+
+  /** Decline history + retry count for visit-level auto-assign pipeline. */
+  @Column({ name: 'auto_assign_meta', type: 'json', nullable: true })
+  autoAssignMeta: VisitAutoAssignMeta | null;
 
   @CreateDateColumn()
   createdAt: Date;
