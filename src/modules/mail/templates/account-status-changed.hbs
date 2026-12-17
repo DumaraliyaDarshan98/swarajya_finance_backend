@@ -1,0 +1,42 @@
+<h1 style="margin:0 0 12px;font-size:22px;font-weight:700;color:#212529;line-height:1.3;">
+  {{title}}
+</h1>
+<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#495057;">
+  Hello <strong>{{name}}</strong>,
+</p>
+<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#495057;">
+  {{message}}
+</p>
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 20px;background-color:#f8f9fa;border:1px solid #e9ecef;border-radius:10px;">
+  <tr>
+    <td style="padding:16px 18px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+        {{#if accountLabel}}
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#6c757d;width:140px;">{{accountLabel}}</td>
+          <td style="padding:6px 0;font-size:14px;color:#212529;font-weight:600;">{{accountValue}}</td>
+        </tr>
+        {{/if}}
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#6c757d;">Status</td>
+          <td style="padding:6px 0;font-size:14px;color:#212529;font-weight:600;">{{statusLabel}}</td>
+        </tr>
+        {{#if reason}}
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#6c757d;vertical-align:top;">Reason</td>
+          <td style="padding:6px 0;font-size:14px;color:#212529;font-weight:600;">{{reason}}</td>
+        </tr>
+        {{/if}}
+      </table>
+    </td>
+  </tr>
+</table>
+
+{{#if showLoginCta}}
+{{> button url=loginUrl label="Sign in" brandPrimary=brandPrimary}}
+{{/if}}
+
+<p style="margin:16px 0 0;font-size:13px;line-height:1.5;color:#6c757d;">
+  {{footerNote}}
+</p>

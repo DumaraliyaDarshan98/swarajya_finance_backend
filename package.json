@@ -26,6 +26,7 @@
     "fix:drop-subscription-report": "ts-node -r tsconfig-paths/register scripts/drop-subscription-and-report-customization.ts",
     "fix:wallet-schema": "ts-node -r tsconfig-paths/register scripts/fix-field-agent-wallet-schema.ts",
     "fix:billing-effective-from": "ts-node -r tsconfig-paths/register scripts/fix-billing-effective-from.ts",
+    "fix:client-is-active": "ts-node -r tsconfig-paths/register scripts/fix-client-is-active.ts",
     "fix:physical-form-fields": "ts-node -r tsconfig-paths/register scripts/fix-physical-form-fields.ts",
     "fix:physical-form-templates": "ts-node -r tsconfig-paths/register scripts/fix-physical-form-templates.ts",
     "fix:payout-settings": "ts-node -r tsconfig-paths/register scripts/fix-field-agent-payout-settings.ts",

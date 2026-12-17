@@ -15,6 +15,7 @@ import { ListUsersQueryDto } from '../dto/list-users-query.dto';
 import { CreateInternalUserDto } from '../dto/create-internal-user.dto';
 import { CreateClientUserDto } from '../dto/create-client-user.dto';
 import { UpdateInternalUserDto } from '../dto/update-internal-user.dto';
+import { UpdateUserStatusDto } from '../dto/update-user-status.dto';
 import { SetReportingPersonsDto } from '../dto/set-reporting-persons.dto';
 import { HierarchyQueryDto } from '../dto/hierarchy-query.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
@@ -111,6 +112,18 @@ export class UsersController {
     @Request() req: any,
   ) {
     return this.service.updateInternalUser(id, dto, req.user);
+  }
+
+  @Patch(':id/status')
+  @UseGuards(PermissionsGuard)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('INTERNAL_USER_MANAGEMENT', 'EDIT')
+  updateUserStatus(
+    @Param('id') id: string,
+    @Body() dto: UpdateUserStatusDto,
+    @Request() req: any,
+  ) {
+    return this.service.updateUserStatus(id, dto, req.user);
   }
 
   @Patch(':id/reporting-persons')

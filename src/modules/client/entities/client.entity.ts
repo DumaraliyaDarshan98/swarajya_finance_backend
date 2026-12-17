@@ -115,6 +115,10 @@ export class Client {
   @Column({ type: 'json', nullable: true })
   setting: ClientSettings | null;
 
+  /** Organization-level access flag (independent of soft-delete). */
+  @Column({ name: 'is_active', type: 'boolean', default: true })
+  isActive: boolean;
+
   @OneToMany(() => User, (user) => user.client)
   users: User[];
 

@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   ConflictException,
   NotFoundException,
+  BadRequestException,
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -17,6 +18,7 @@ import { ListUsersQueryDto } from '../dto/list-users-query.dto';
 import { CreateInternalUserDto } from '../dto/create-internal-user.dto';
 import { CreateClientUserDto } from '../dto/create-client-user.dto';
 import { UpdateInternalUserDto } from '../dto/update-internal-user.dto';
+import { UpdateUserStatusDto } from '../dto/update-user-status.dto';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { SuperAdminSettingsService } from '../../super-admin-settings/services/super-admin-settings.service';
 import { UserRepository } from '../repositories/user.repository';
@@ -709,7 +711,10 @@ export class UsersService {
       }
     }
 
-    if (dto.isActive != null) user.isActive = dto.isActive;
+    // Prefer PATCH /users/:id/status for activate/deactivate (sends email + requires reason).
+    if (dto.isActive != null && dto.isActive !== user.isActive) {
+      user.isActive = dto.isActive;
+    }
     if (dto.fullName != null) user.fullName = dto.fullName;
     if (dto.employeeType != null) user.employeeType = dto.employeeType;
     if (dto.mobileNumber != null) user.mobileNumber = dto.mobileNumber;
@@ -784,6 +789,82 @@ export class UsersService {
         reportingPersons,
         reportingPersonIds: reportingPersons.map((p) => p.id),
       } as any,
+    };
+  }
+
+  /**
+   * Activate / deactivate an internal (or platform-managed) user.
+   * Deactivation requires a reason and sends a status email.
+   */
+  async updateUserStatus(
+    id: string,
+    dto: UpdateUserStatusDto,
+    reqUser: RequestUser,
+  ): Promise<APIResponseInterface<Partial<User>>> {
+    if (!this.isPlatformAdmin(reqUser.role)) {
+      throw new ForbiddenException('Only platform admins can change user status');
+    }
+
+    const user = await this.repo.findOne({
+      where: { id },
+      relations: ['client'],
+    });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    if (user.role === Role.SUPER_ADMIN && dto.isActive === false) {
+      throw new BadRequestException('Super admin accounts cannot be deactivated');
+    }
+
+    if (user.id === reqUser.sub && dto.isActive === false) {
+      throw new BadRequestException('You cannot deactivate your own account');
+    }
+
+    const reason = dto.reason?.trim() || '';
+    if (dto.isActive === false && reason.length < 3) {
+      throw new BadRequestException(
+        'Reason is required when deactivating an account',
+      );
+    }
+
+    if (user.isActive === dto.isActive) {
+      const { password, resetToken, resetTokenExpiry, ...safe } = user;
+      return {
+        code: HttpStatus.OK,
+        message: 'Status unchanged',
+        data: safe as any,
+      };
+    }
+
+    user.isActive = dto.isActive;
+    const saved = await this.repo.save(user);
+
+    try {
+      await this.mailService.sendAccountStatusChanged({
+        email: saved.email,
+        name: saved.fullName || saved.email,
+        status: dto.isActive ? 'Active' : 'Inactive',
+        accountType: 'internal_user',
+        accountLabel: 'Email',
+        accountValue: saved.email,
+        reason: reason || null,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to send status email for user ${saved.id}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+
+    const { password, resetToken, resetTokenExpiry, ...safe } = saved;
+    return {
+      code: HttpStatus.OK,
+      message: dto.isActive
+        ? 'User activated successfully. Notification email has been sent.'
+        : 'User deactivated successfully. Notification email has been sent.',
+      data: safe as any,
     };
   }
 

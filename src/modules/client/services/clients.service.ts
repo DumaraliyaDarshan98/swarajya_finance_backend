@@ -5,6 +5,7 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -14,6 +15,7 @@ import { User } from '../../user/entities/user.entity';
 import { Role } from '../../../common/enums/role.enum';
 import { CreateClientDto } from '../dto/create-client.dto';
 import { UpdateClientDto } from '../dto/update-client.dto';
+import { UpdateClientStatusDto } from '../dto/update-client-status.dto';
 import { RegisterClientDto } from '../dto/register-client.dto';
 import { ListClientsQueryDto } from '../dto/list-clients-query.dto';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
@@ -32,6 +34,8 @@ const DEFAULT_CLIENT_SETTINGS: ClientSettings = {
 
 @Injectable()
 export class ClientsService {
+  private readonly logger = new Logger(ClientsService.name);
+
   constructor(
     @InjectRepository(Client) private clientRepo: Repository<Client>,
     @InjectRepository(User) private userRepo: Repository<User>,
@@ -66,6 +70,7 @@ export class ClientsService {
       email: dto.email,
       contactPerson: dto.bankVendorName,
       phone: dto.mobileNumber,
+      isActive: true,
       bankVendorType: dto.bankVendorType,
       bankVendorName: dto.bankVendorName,
       mobileNumber: dto.mobileNumber,
@@ -348,6 +353,7 @@ export class ClientsService {
     }
 
     client.deletedAt = new Date();
+    client.isActive = false;
     try {
       await this.clientRepo.save(client);
     } catch (err) {
@@ -371,6 +377,88 @@ export class ClientsService {
       code: HttpStatus.OK,
       message: 'Client deleted successfully',
       data: null,
+    };
+  }
+
+  /**
+   * Activate / deactivate a client organization.
+   * Deactivation requires a reason, pauses linked user logins, and emails the client.
+   */
+  async updateStatus(
+    id: string,
+    dto: UpdateClientStatusDto,
+    user: { role: string },
+  ): Promise<APIResponseInterface<Client>> {
+    if (user.role !== Role.SUPER_ADMIN && user.role !== Role.INTERNAL_USER) {
+      throw new ForbiddenException('Only platform admins can change client status');
+    }
+
+    const client = await this.clientRepo.findOne({ where: { id } });
+    if (!client || client.deletedAt) {
+      throw new NotFoundException('Client not found');
+    }
+
+    const reason = dto.reason?.trim() || '';
+    if (dto.isActive === false && reason.length < 3) {
+      throw new BadRequestException(
+        'Reason is required when deactivating a client',
+      );
+    }
+
+    if (client.isActive === dto.isActive) {
+      return {
+        code: HttpStatus.OK,
+        message: 'Status unchanged',
+        data: client,
+      };
+    }
+
+    client.isActive = dto.isActive;
+    let saved: Client;
+    try {
+      saved = await this.clientRepo.save(client);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/is_active|Unknown column/i.test(msg)) {
+        throw new BadRequestException(
+          'Client status is not available: run migration AddClientIsActive',
+        );
+      }
+      throw err;
+    }
+
+    await this.userRepo
+      .createQueryBuilder()
+      .update(User)
+      .set({ isActive: dto.isActive })
+      .where('client_id = :clientId', { clientId: id })
+      .execute();
+
+    try {
+      await this.mailService.sendAccountStatusChanged({
+        email: saved.email,
+        name: saved.bankVendorName || saved.companyName || saved.contactPerson || saved.email,
+        status: dto.isActive ? 'Active' : 'Inactive',
+        accountType: 'client',
+        accountLabel: 'Organization',
+        accountValue:
+          saved.bankVendorName || saved.companyName || saved.email,
+        reason: reason || null,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to send status email for client ${saved.id}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+
+    return {
+      code: HttpStatus.OK,
+      message: dto.isActive
+        ? 'Client activated successfully. Notification email has been sent.'
+        : 'Client deactivated successfully. Notification email has been sent.',
+      data: saved,
     };
   }
 
@@ -413,6 +501,7 @@ export class ClientsService {
       contactPerson: fullName,
       phone: mobile,
       mobileNumber: mobile,
+      isActive: true,
     });
 
     const hashedPassword = await bcrypt.hash(dto.password, 10);

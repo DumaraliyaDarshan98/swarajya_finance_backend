@@ -13,6 +13,7 @@ import {
 import { ClientsService } from '../services/clients.service';
 import { CreateClientDto } from '../dto/create-client.dto';
 import { UpdateClientDto } from '../dto/update-client.dto';
+import { UpdateClientStatusDto } from '../dto/update-client-status.dto';
 import { RegisterClientDto } from '../dto/register-client.dto';
 import { ListClientsQueryDto } from '../dto/list-clients-query.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
@@ -73,6 +74,18 @@ export class ClientsController {
     @Request() req: any,
   ) {
     return this.service.update(id, dto, req.user);
+  }
+
+  @Patch(':id/status')
+  @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('CLIENT_MANAGEMENT', 'EDIT')
+  updateStatus(
+    @Param('id') id: string,
+    @Body() dto: UpdateClientStatusDto,
+    @Request() req: any,
+  ) {
+    return this.service.updateStatus(id, dto, req.user);
   }
 
   @Delete(':id')

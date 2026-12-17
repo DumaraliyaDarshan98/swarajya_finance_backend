@@ -255,6 +255,70 @@ export class MailService implements OnModuleInit {
    * Notify field agent when listing/admin changes status (Active / Inactive / Pending).
    * Approval-with-new-credentials still uses sendFieldAgentCredentials.
    */
+  async sendAccountStatusChanged(params: {
+    email: string;
+    name: string;
+    status: 'Active' | 'Inactive';
+    accountType: 'internal_user' | 'client';
+    accountLabel?: string;
+    accountValue?: string;
+    reason?: string | null;
+  }) {
+    const isActive = params.status === 'Active';
+    const isClient = params.accountType === 'client';
+    const entity = isClient ? 'client organization' : 'account';
+    const content = isActive
+      ? {
+          subject: isClient
+            ? 'Your Swarajya RAC client organization is Active'
+            : 'Your Swarajya RAC account is Active',
+          title: isClient
+            ? 'Client organization activated'
+            : 'Account activated',
+          message: isClient
+            ? 'Your client organization has been set to Active. Linked users can sign in to the portal again.'
+            : 'Your account has been set to Active. You can sign in to the portal again.',
+          statusLabel: 'Active',
+          showLoginCta: true,
+          footerNote:
+            'If you cannot sign in, contact support using the details below.',
+          preheader: isClient
+            ? 'Your client organization is now Active'
+            : 'Your account is now Active',
+        }
+      : {
+          subject: isClient
+            ? 'Your Swarajya RAC client organization is Inactive'
+            : 'Your Swarajya RAC account is Inactive',
+          title: isClient
+            ? 'Client organization deactivated'
+            : 'Account deactivated',
+          message: isClient
+            ? `Your client ${entity} has been set to Inactive. Portal access for linked users is paused until the organization is activated again.`
+            : 'Your account has been set to Inactive. Portal access is paused until the account is activated again.',
+          statusLabel: 'Inactive',
+          showLoginCta: false,
+          footerNote:
+            'For questions about this change, contact support using the details below.',
+          preheader: isClient
+            ? 'Your client organization is Inactive'
+            : 'Your account is Inactive',
+        };
+
+    return this.sendMail(params.email, content.subject, 'account-status-changed', {
+      name: params.name,
+      title: content.title,
+      message: content.message,
+      statusLabel: content.statusLabel,
+      showLoginCta: content.showLoginCta,
+      footerNote: content.footerNote,
+      preheader: content.preheader,
+      accountLabel: params.accountLabel || '',
+      accountValue: params.accountValue || '',
+      reason: params.reason?.trim() || '',
+    });
+  }
+
   async sendFieldAgentStatusChanged(params: {
     email: string;
     name: string;

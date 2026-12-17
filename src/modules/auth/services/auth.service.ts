@@ -99,7 +99,24 @@ export class AuthService {
         clientId: user.client?.id,
       });
       throw new UnauthorizedException(
-        'Your account has been deactivated. Contact your administrator.',
+        'Your account is inactive. Please contact support to reactivate it.',
+      );
+    }
+
+    if (
+      user?.client &&
+      (user.role === Role.CLIENT_ADMIN || user.role === Role.CLIENT_USER) &&
+      user.client.isActive === false
+    ) {
+      failAudit('Client organization inactive', {
+        userId: user.id,
+        userEmail: user.email,
+        userName: user.fullName,
+        userRole: user.role,
+        clientId: user.client.id,
+      });
+      throw new UnauthorizedException(
+        'Your account is inactive. Please contact support to reactivate it.',
       );
     }
 
@@ -137,11 +154,11 @@ export class AuthService {
         });
         if (fa?.status === 'Pending') {
           throw new UnauthorizedException(
-            'Your registration is pending super admin approval',
+            'Your account is pending admin approval. Please try signing in again later.',
           );
         }
         throw new UnauthorizedException(
-          'Field agent account is inactive or not found',
+          'Your account is inactive. Please contact support to reactivate it.',
         );
       }
       fieldAgentProfile = {
