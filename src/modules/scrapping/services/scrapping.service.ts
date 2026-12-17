@@ -8,6 +8,7 @@ import {
 import type { Browser } from 'puppeteer';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { randomUUID } from 'crypto';
+import { Agent, fetch as undiciFetch } from 'undici';
 
 type GstScrapeResult = {
   gstNumber: string;
@@ -799,67 +800,193 @@ export class ScrappingService {
     }
   }
 
-  async pincodeLookup(pincodeInput: string): Promise<APIResponseInterface<PincodeLookupResult>> {
-    const pincode = pincodeInput.replace(/\D/g, '').slice(0, 6);
-    if (pincode.length !== 6) {
-      throw new BadRequestException('Pincode must be exactly 6 digits');
-    }
-
-    const url = `https://api.postalpincode.in/pincode/${pincode}`;
-    let json: unknown;
-    try {
-      const res = await fetch(url);
-      if (!res.ok) {
-        throw new ServiceUnavailableException('Pincode API request failed');
+    async pincodeLookup(
+      pincodeInput: string,
+    ): Promise<APIResponseInterface<PincodeLookupResult>> {
+      const pincode = pincodeInput.replace(/\D/g, '').slice(0, 6);
+    
+      if (pincode.length !== 6) {
+        throw new BadRequestException('Pincode must be exactly 6 digits');
       }
-      json = await res.json();
-    } catch (error: any) {
-      if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) {
-        throw error;
+    
+      const url = `https://api.postalpincode.in/pincode/${pincode}`;
+    
+      let json: unknown;
+    
+      // Equivalent to curl -k (SSL verification disabled)
+      const dispatcher = new Agent({
+        connect: {
+          rejectUnauthorized: false,
+        },
+      });
+    
+      try {
+        const res = await undiciFetch(url, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+          },
+          dispatcher,
+          signal: AbortSignal.timeout(10000),
+        });
+    
+        if (!res.ok) {
+          throw new ServiceUnavailableException(
+            `Pincode API request failed with status ${res.status}`,
+          );
+        }
+    
+        try {
+          json = await res.json();
+        } catch {
+          throw new ServiceUnavailableException(
+            'Invalid response received from pincode API',
+          );
+        }
+    
+      } catch (error: unknown) {
+        if (
+          error instanceof BadRequestException ||
+          error instanceof ServiceUnavailableException
+        ) {
+          throw error;
+        }
+    
+        const err = error as Error;
+    
+        console.error('Pincode API error:', {
+          message: err.message,
+          cause: err.cause,
+        });
+    
+        if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+          throw new ServiceUnavailableException(
+            'Pincode API request timed out. Please try again.',
+          );
+        }
+    
+        throw new ServiceUnavailableException(
+          'Unable to connect to pincode service.',
+        );
+    
+      } finally {
+        await dispatcher.close();
       }
-      throw new ServiceUnavailableException(
-        error?.message ?? 'Pincode API request failed',
-      );
+    
+      const first = Array.isArray(json) ? json[0] : json;
+    
+      const status = (first as { Status?: string })?.Status;
+    
+      const postOffices =
+        (first as { PostOffice?: PincodePostOffice[] })?.PostOffice ?? [];
+    
+      if (status !== 'Success' || !postOffices.length) {
+        throw new NotFoundException(
+          `No post office data found for pincode ${pincode}`,
+        );
+      }
+    
+      const primary = postOffices[0];
+    
+      const fields: Record<string, string> = {
+        'Post Office': this.normalizeText(primary.Name),
+        'Branch Type': this.normalizeText(primary.BranchType),
+        'Delivery Status': this.normalizeText(primary.DeliveryStatus),
+        Circle: this.normalizeText(primary.Circle),
+        District: this.normalizeText(primary.District),
+        Division: this.normalizeText(primary.Division),
+        Region: this.normalizeText(primary.Region),
+        Block: this.normalizeText(primary.Block),
+        State: this.normalizeText(primary.State),
+        Country: this.normalizeText(primary.Country),
+        Pincode: this.normalizeText(primary.Pincode),
+      };
+    
+      if (postOffices.length > 1) {
+        fields['Post Offices Found'] = String(postOffices.length);
+      }
+    
+      return {
+        code: HttpStatus.OK,
+        message: 'Pincode details fetched successfully',
+        data: {
+          pincode,
+          sourceUrl: url,
+          extractedAt: new Date().toISOString(),
+          message: this.normalizeText(
+            (first as { Message?: string })?.Message,
+          ),
+          postOffices,
+          fields,
+        },
+      };
     }
 
-    const first = Array.isArray(json) ? json[0] : json;
-    const status = (first as { Status?: string })?.Status;
-    const postOffices = (first as { PostOffice?: PincodePostOffice[] })?.PostOffice ?? [];
-    if (status !== 'Success' || !postOffices.length) {
-      throw new NotFoundException(`No post office data found for pincode ${pincode}`);
-    }
+  // async pincodeLookup(pincodeInput: string): Promise<APIResponseInterface<PincodeLookupResult>> {
+  //   const pincode = pincodeInput.replace(/\D/g, '').slice(0, 6);
+  //   if (pincode.length !== 6) {
+  //     throw new BadRequestException('Pincode must be exactly 6 digits');
+  //   }
 
-    const primary = postOffices[0];
-    const fields: Record<string, string> = {
-      'Post Office': this.normalizeText(primary.Name),
-      'Branch Type': this.normalizeText(primary.BranchType),
-      'Delivery Status': this.normalizeText(primary.DeliveryStatus),
-      Circle: this.normalizeText(primary.Circle),
-      District: this.normalizeText(primary.District),
-      Division: this.normalizeText(primary.Division),
-      Region: this.normalizeText(primary.Region),
-      Block: this.normalizeText(primary.Block),
-      State: this.normalizeText(primary.State),
-      Country: this.normalizeText(primary.Country),
-      Pincode: this.normalizeText(primary.Pincode),
-    };
-    if (postOffices.length > 1) {
-      fields['Post Offices Found'] = String(postOffices.length);
-    }
+  //   const url = `https://api.postalpincode.in/pincode/${pincode}`;
+  //   console.log("url================================", pincode);
+  //   let json: unknown;
+  //   try {
+  //     const res = await fetch(url);
 
-    return {
-      code: HttpStatus.OK,
-      message: 'Pincode details fetched successfully',
-      data: {
-        pincode,
-        sourceUrl: url,
-        extractedAt: new Date().toISOString(),
-        message: this.normalizeText((first as { Message?: string })?.Message),
-        postOffices,
-        fields,
-      },
-    };
-  }
+  //     console.log("res================================", res);
+  //     if (!res.ok) {
+  //       throw new ServiceUnavailableException('Pincode API request failed');
+  //     }
+  //     json = await res.json();
+  //   } catch (error: any) {
+  //     console.log("error================================", error);
+  //     if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) {
+  //       throw error;
+  //     }
+  //     throw new ServiceUnavailableException(
+  //       error?.message ?? 'Pincode API request failed',
+  //     );
+  //   }
+
+  //   const first = Array.isArray(json) ? json[0] : json;
+  //   const status = (first as { Status?: string })?.Status;
+  //   const postOffices = (first as { PostOffice?: PincodePostOffice[] })?.PostOffice ?? [];
+  //   if (status !== 'Success' || !postOffices.length) {
+  //     throw new NotFoundException(`No post office data found for pincode ${pincode}`);
+  //   }
+
+  //   const primary = postOffices[0];
+  //   const fields: Record<string, string> = {
+  //     'Post Office': this.normalizeText(primary.Name),
+  //     'Branch Type': this.normalizeText(primary.BranchType),
+  //     'Delivery Status': this.normalizeText(primary.DeliveryStatus),
+  //     Circle: this.normalizeText(primary.Circle),
+  //     District: this.normalizeText(primary.District),
+  //     Division: this.normalizeText(primary.Division),
+  //     Region: this.normalizeText(primary.Region),
+  //     Block: this.normalizeText(primary.Block),
+  //     State: this.normalizeText(primary.State),
+  //     Country: this.normalizeText(primary.Country),
+  //     Pincode: this.normalizeText(primary.Pincode),
+  //   };
+  //   if (postOffices.length > 1) {
+  //     fields['Post Offices Found'] = String(postOffices.length);
+  //   }
+
+  //   return {
+  //     code: HttpStatus.OK,
+  //     message: 'Pincode details fetched successfully',
+  //     data: {
+  //       pincode,
+  //       sourceUrl: url,
+  //       extractedAt: new Date().toISOString(),
+  //       message: this.normalizeText((first as { Message?: string })?.Message),
+  //       postOffices,
+  //       fields,
+  //     },
+  //   };
+  // }
 
   /**
    * Domain WHOIS: prefer https://who.is/whois/{domain}, fall back to whois.com.
