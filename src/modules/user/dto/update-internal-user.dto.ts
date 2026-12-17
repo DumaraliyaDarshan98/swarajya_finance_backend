@@ -9,6 +9,7 @@ import {
   IsBoolean,
   ValidateNested,
   IsDateString,
+  IsArray,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Role } from '../../../common/enums/role.enum';
@@ -143,4 +144,10 @@ export class UpdateInternalUserDto {
   @IsOptional()
   @IsDateString()
   joiningDate?: string | null;
+
+  /** Multiple reporting persons (manager user IDs). Pass [] to clear. */
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  reportingPersonIds?: string[];
 }

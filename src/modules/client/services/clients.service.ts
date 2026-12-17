@@ -19,6 +19,7 @@ import { ListClientsQueryDto } from '../dto/list-clients-query.dto';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { MailService } from '../../mail/services/mail.service';
 import { ClientSettings } from '../interfaces/client-settings.interface';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
 
 const DEFAULT_CLIENT_SETTINGS: ClientSettings = {
   digitalFlow: false,
@@ -35,6 +36,7 @@ export class ClientsService {
     @InjectRepository(Client) private clientRepo: Repository<Client>,
     @InjectRepository(User) private userRepo: Repository<User>,
     private mailService: MailService,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
 
   private normalizeOptionalString(value?: string | null): string | undefined {
@@ -128,12 +130,8 @@ export class ClientsService {
 
   async findAll(
     query: ListClientsQueryDto,
-    user: { role: string; clientId?: string },
+    user: { role: string; clientId?: string; sub?: string },
   ): Promise<APIResponseInterface<Client[]>> {
-      // if (user.role !== Role.SUPER_ADMIN) {
-      //   throw new ForbiddenException('Only super admin can list all clients');
-      // }
-
     const page = Math.max(1, query.page ?? 1);
     const limit = Math.min(100, Math.max(1, query.limit ?? 10));
     const skip = (page - 1) * limit;
@@ -149,6 +147,26 @@ export class ClientsService {
         '(client.company_name LIKE :term OR client.bank_vendor_name LIKE :term OR client.email LIKE :term OR client.mobile_number LIKE :term)',
         { term },
       );
+    }
+
+    // Hierarchy scope for platform managers (non–Super Admin).
+    if (
+      (user.role === Role.INTERNAL_USER || user.role === Role.SUPER_ADMIN) &&
+      !this.hierarchy.isSuperAdmin(user)
+    ) {
+      const accessibleClientIds =
+        await this.hierarchy.getAccessibleClientIds(user);
+      if (!accessibleClientIds?.length) {
+        return {
+          code: HttpStatus.OK,
+          message: 'Clients fetched successfully',
+          data: [],
+          pagination: { total: 0, page, pagePerRecord: limit },
+        };
+      }
+      qb.andWhere('client.id IN (:...accessibleClientIds)', {
+        accessibleClientIds,
+      });
     }
 
     const [list, total] = await qb.skip(skip).take(limit).getManyAndCount();
@@ -177,7 +195,7 @@ export class ClientsService {
 
   async findOne(
     id: string,
-    user: { role: string; clientId?: string },
+    user: { role: string; clientId?: string; sub?: string },
   ): Promise<APIResponseInterface<Client>> {
     const client = await this.clientRepo.findOne({
       where: { id },
@@ -191,6 +209,18 @@ export class ClientsService {
       user.clientId !== id
     ) {
       throw new ForbiddenException('You can only view your own client details');
+    }
+
+    if (
+      user.role === Role.INTERNAL_USER &&
+      !this.hierarchy.isSuperAdmin(user)
+    ) {
+      const accessible = await this.hierarchy.getAccessibleClientIds(user);
+      if (accessible && !accessible.includes(id)) {
+        throw new ForbiddenException(
+          'You can only view clients within your reporting hierarchy',
+        );
+      }
     }
 
     return {

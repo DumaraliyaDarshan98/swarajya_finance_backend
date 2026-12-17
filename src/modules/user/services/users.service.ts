@@ -21,6 +21,11 @@ import { APIResponseInterface } from '../../../common/interfaces/response.interf
 import { SuperAdminSettingsService } from '../../super-admin-settings/services/super-admin-settings.service';
 import { UserRepository } from '../repositories/user.repository';
 import { MailService } from '../../mail/services/mail.service';
+import {
+  HierarchyUserSummary,
+  ReportingHierarchyService,
+} from '../../../common/services/reporting-hierarchy.service';
+import { PermissionsService } from '../../../common/services/permissions.service';
 
 const DEFAULT_INTERNAL_USER_PASSWORD = 'Internal@123';
 
@@ -37,6 +42,8 @@ export class UsersService {
     private readonly superAdminSettingsService: SuperAdminSettingsService,
     private readonly userRepository: UserRepository,
     private readonly mailService: MailService,
+    private readonly hierarchy: ReportingHierarchyService,
+    private readonly permissions: PermissionsService,
   ) {}
 
   findByEmail(email: string) {
@@ -159,12 +166,44 @@ export class UsersService {
       });
     }
 
+    // Hierarchy-based visibility for non–Super Admin platform users.
+    if (isPlatformAdmin && !this.hierarchy.isSuperAdmin(user)) {
+      const accessible = await this.hierarchy.getAccessibleUserIds(user);
+      if (!accessible?.length) {
+        return {
+          code: HttpStatus.OK,
+          message: 'Users fetched successfully',
+          data: [],
+          pagination: { total: 0, page, pagePerRecord: limit },
+        };
+      }
+      qb.andWhere('user.id IN (:...accessibleIds)', {
+        accessibleIds: accessible,
+      });
+    }
+
+    if (query.reportingPersonId) {
+      qb.innerJoin(
+        'user_reporting_relationships',
+        'urr_filter',
+        'urr_filter.user_id = user.id AND urr_filter.reporting_person_id = :filterManagerId',
+        { filterManagerId: query.reportingPersonId },
+      );
+    }
+
     const [list, total] = await qb.skip(skip).take(limit).getManyAndCount();
+    const reportingMap = await this.hierarchy.getReportingPersonsMap(
+      list.map((u) => u.id),
+    );
 
     const safeList = list.map((u) => {
       const o = u as any;
       const { password, resetToken, resetTokenExpiry, ...rest } = o;
-      return rest;
+      return {
+        ...rest,
+        reportingPersons: reportingMap.get(u.id) ?? [],
+        reportingPersonIds: (reportingMap.get(u.id) ?? []).map((p) => p.id),
+      };
     });
 
     return {
@@ -288,6 +327,14 @@ export class UsersService {
     });
     const saved = await this.repo.save(user);
 
+    let reportingPersons: HierarchyUserSummary[] = [];
+    if (dto.reportingPersonIds) {
+      reportingPersons = await this.hierarchy.setReportingPersons(
+        saved.id,
+        dto.reportingPersonIds,
+      );
+    }
+
     let roleLabel =
       saved.role === Role.SUPER_ADMIN ? 'Super Admin' : 'Internal User';
     if (dto.customRoleId) {
@@ -317,7 +364,11 @@ export class UsersService {
     return {
       code: HttpStatus.CREATED,
       message: 'Internal user created successfully. Login credentials emailed to the user.',
-      data: safe,
+      data: {
+        ...safe,
+        reportingPersons,
+        reportingPersonIds: reportingPersons.map((p) => p.id),
+      } as any,
     };
   }
 
@@ -355,11 +406,22 @@ export class UsersService {
       client: { id: clientId } as Client,
     });
     const saved = await this.repo.save(user);
+    let reportingPersons: HierarchyUserSummary[] = [];
+    if (dto.reportingPersonIds) {
+      reportingPersons = await this.hierarchy.setReportingPersons(
+        saved.id,
+        dto.reportingPersonIds,
+      );
+    }
     const { password: _, resetToken, resetTokenExpiry, ...safe } = saved;
     return {
       code: HttpStatus.CREATED,
       message: 'Client user created successfully',
-      data: safe,
+      data: {
+        ...safe,
+        reportingPersons,
+        reportingPersonIds: reportingPersons.map((p) => p.id),
+      } as any,
     };
   }
 
@@ -425,7 +487,11 @@ export class UsersService {
   async findOne(
     id: string,
     reqUser: RequestUser,
-  ): Promise<APIResponseInterface<Partial<User>>> {
+  ): Promise<APIResponseInterface<Partial<User> & {
+    reportingPersons?: HierarchyUserSummary[];
+    reportingPersonIds?: string[];
+    directReports?: HierarchyUserSummary[];
+  }>> {
     const user = await this.repo.findOne({
       where: { id },
       relations: ['client', 'customRole'],
@@ -434,7 +500,28 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
     if (this.isPlatformAdmin(reqUser.role)) {
-      // Platform admins can view all users.
+      if (!this.hierarchy.isSuperAdmin(reqUser)) {
+        // Self-profile is always allowed; other users need employee-management module.
+        if (reqUser.sub !== id) {
+          const canManage = await this.permissions.userHasPermission(
+            reqUser.sub!,
+            reqUser.role,
+            'INTERNAL_USER_MANAGEMENT',
+            ['VIEW', 'LIST'],
+          );
+          if (!canManage) {
+            throw new ForbiddenException(
+              'Missing permission VIEW|LIST on INTERNAL_USER_MANAGEMENT',
+            );
+          }
+        }
+        const allowed = await this.hierarchy.canAccessUser(reqUser, id);
+        if (!allowed) {
+          throw new ForbiddenException(
+            'You can only view users within your reporting hierarchy',
+          );
+        }
+      }
     } else if (this.isClientTenantMember(reqUser)) {
       const clientId = this.requireClientId(reqUser);
       if (!user.client || user.client.id !== clientId) {
@@ -443,11 +530,18 @@ export class UsersService {
     } else {
       throw new ForbiddenException('Access denied');
     }
+    const reportingPersons = await this.hierarchy.getReportingPersons(id);
+    const directReports = await this.hierarchy.getDirectReportsSummaries(id);
     const { password, resetToken, resetTokenExpiry, ...safe } = user;
     return {
       code: HttpStatus.OK,
       message: 'User fetched successfully',
-      data: safe,
+      data: {
+        ...safe,
+        reportingPersons,
+        reportingPersonIds: reportingPersons.map((p) => p.id),
+        directReports,
+      },
     };
   }
 
@@ -460,11 +554,16 @@ export class UsersService {
     if (!user) {
       throw new NotFoundException('User not found');
     }
+    const reportingPersons = await this.hierarchy.getReportingPersons(userId);
     const { password, resetToken, resetTokenExpiry, ...safe } = user;
     return {
       code: HttpStatus.OK,
       message: 'Profile fetched successfully',
-      data: safe,
+      data: {
+        ...safe,
+        reportingPersons,
+        reportingPersonIds: reportingPersons.map((p) => p.id),
+      } as any,
     };
   }
 
@@ -665,11 +764,102 @@ export class UsersService {
         : null;
     }
     const saved = await this.repo.save(user);
+
+    let reportingPersons: HierarchyUserSummary[] | undefined;
+    if (dto.reportingPersonIds !== undefined) {
+      reportingPersons = await this.hierarchy.setReportingPersons(
+        saved.id,
+        dto.reportingPersonIds,
+      );
+    } else {
+      reportingPersons = await this.hierarchy.getReportingPersons(saved.id);
+    }
+
     const { password, resetToken, resetTokenExpiry, ...safe } = saved;
     return {
       code: HttpStatus.OK,
       message: 'User updated successfully',
-      data: safe,
+      data: {
+        ...safe,
+        reportingPersons,
+        reportingPersonIds: reportingPersons.map((p) => p.id),
+      } as any,
+    };
+  }
+
+  async getHierarchyTree(
+    reqUser: RequestUser,
+    filters?: { search?: string; role?: string; userType?: string },
+  ) {
+    const tree = await this.hierarchy.getHierarchyTree(reqUser, filters);
+    return {
+      code: HttpStatus.OK,
+      message: 'Reporting hierarchy fetched successfully',
+      data: { roots: tree },
+    };
+  }
+
+  async listEligibleReportingPersons(
+    reqUser: RequestUser,
+    query: { excludeUserId?: string; forUserId?: string; search?: string; limit?: number },
+  ) {
+    if (
+      !this.isPlatformAdmin(reqUser.role) &&
+      !this.isClientTenantMember(reqUser)
+    ) {
+      throw new ForbiddenException('Access denied');
+    }
+    const data = await this.hierarchy.listEligibleReportingPersons(query);
+    return {
+      code: HttpStatus.OK,
+      message: 'Eligible reporting persons fetched successfully',
+      data,
+    };
+  }
+
+  async setUserReportingPersons(
+    id: string,
+    reportingPersonIds: string[],
+    reqUser: RequestUser,
+  ) {
+    const user = await this.repo.findOne({
+      where: { id },
+      relations: ['client'],
+    });
+    if (!user) throw new NotFoundException('User not found');
+
+    if (this.isPlatformAdmin(reqUser.role)) {
+      if (!this.hierarchy.isSuperAdmin(reqUser)) {
+        const allowed = await this.hierarchy.canAccessUser(reqUser, id);
+        if (!allowed) {
+          throw new ForbiddenException(
+            'You can only manage reporting for users in your hierarchy',
+          );
+        }
+      }
+    } else if (this.isClientTenantMember(reqUser)) {
+      const clientId = this.requireClientId(reqUser);
+      if (!user.client || user.client.id !== clientId) {
+        throw new ForbiddenException(
+          'You can only manage users of your organization',
+        );
+      }
+    } else {
+      throw new ForbiddenException('Access denied');
+    }
+
+    const reportingPersons = await this.hierarchy.setReportingPersons(
+      id,
+      reportingPersonIds ?? [],
+    );
+    return {
+      code: HttpStatus.OK,
+      message: 'Reporting persons updated successfully',
+      data: {
+        userId: id,
+        reportingPersons,
+        reportingPersonIds: reportingPersons.map((p) => p.id),
+      },
     };
   }
 }

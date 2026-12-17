@@ -17,6 +17,7 @@ import {
   FieldAgentAttendance,
 } from '../entities/field-agent-attendance.entity';
 import { CheckInAttendanceDto, CheckOutAttendanceDto, ListAttendanceQueryDto } from '../dto/attendance.dto';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
 
 export const ATTENDANCE_UPLOAD_DIR = join(process.cwd(), 'uploads', 'field-agent-attendance');
 
@@ -37,6 +38,7 @@ export class FieldAgentAttendanceService {
     private readonly repo: Repository<FieldAgentAttendance>,
     @InjectRepository(FieldAssistant)
     private readonly fieldAssistantRepo: Repository<FieldAssistant>,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
 
   private todayDateString(date = new Date()): string {
@@ -272,12 +274,14 @@ export class FieldAgentAttendanceService {
 
   async listAdmin(
     query: ListAttendanceQueryDto,
+    viewer?: { sub?: string; role?: string },
   ): Promise<APIResponseInterface<FieldAgentAttendance[]>> {
-    return this.listInternal(query);
+    return this.listInternal(query, viewer);
   }
 
   private async listInternal(
     query: ListAttendanceQueryDto,
+    viewer?: { sub?: string; role?: string },
   ): Promise<APIResponseInterface<FieldAgentAttendance[]>> {
     const page = Number(query.page) > 0 ? Number(query.page) : 1;
     const pagePerRecord =
@@ -307,6 +311,21 @@ export class FieldAgentAttendanceService {
     }
     if (query.status?.trim()) {
       qb.andWhere('a.status = :status', { status: query.status.trim() });
+    }
+
+    if (viewer && !this.hierarchy.isSuperAdmin(viewer)) {
+      const accessible = await this.hierarchy.getAccessibleUserIds(viewer);
+      if (!accessible?.length) {
+        return {
+          code: HttpStatus.OK,
+          message: 'Attendance records fetched successfully',
+          data: [],
+          pagination: { total: 0, page, pagePerRecord },
+        };
+      }
+      qb.andWhere('a.fieldAgentUserId IN (:...accessibleIds)', {
+        accessibleIds: accessible,
+      });
     }
 
     const [rows, total] = await qb

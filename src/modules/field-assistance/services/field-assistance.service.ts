@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   HttpStatus,
   Injectable,
   Logger,
@@ -25,6 +26,10 @@ import { UsersService } from '../../user/services/users.service';
 import { MailService } from '../../mail/services/mail.service';
 import { DEFAULT_CASE_PRICE, DEFAULT_PETROL_RATE_PER_KM } from '../../field-agent-wallet/constants';
 import { FieldAgentWalletService } from '../../field-agent-wallet/services/field-agent-wallet.service';
+import {
+  HierarchyUserSummary,
+  ReportingHierarchyService,
+} from '../../../common/services/reporting-hierarchy.service';
 
 export interface FieldAgentOnboardingPayload {
   isAcceptTermAndCondition: boolean;
@@ -111,7 +116,49 @@ export class FieldAssistanceService {
     private readonly usersService: UsersService,
     private readonly mailService: MailService,
     private readonly walletService: FieldAgentWalletService,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
+
+  private resolveReportingPersonIds(
+    dto: UpsertFieldAssistantDto,
+  ): string[] | undefined {
+    if (dto.reportingPersonIds !== undefined) {
+      return dto.reportingPersonIds ?? [];
+    }
+    // Legacy single reportingManager (often a user UUID).
+    if (dto.reportingManager != null && String(dto.reportingManager).trim()) {
+      const value = String(dto.reportingManager).trim();
+      if (/^[0-9a-fA-F-]{36}$/.test(value)) {
+        return [value];
+      }
+    }
+    return undefined;
+  }
+
+  private async syncReportingForFaUser(
+    faUserId: string | null | undefined,
+    dto: UpsertFieldAssistantDto,
+  ): Promise<HierarchyUserSummary[]> {
+    if (!faUserId) return [];
+    const ids = this.resolveReportingPersonIds(dto);
+    if (ids === undefined) {
+      return this.hierarchy.getReportingPersons(faUserId);
+    }
+    return this.hierarchy.setReportingPersons(faUserId, ids);
+  }
+
+  private async attachReportingMeta<T extends FieldAssistant | (FieldAssistant & Record<string, unknown>)>(
+    fa: T,
+  ): Promise<T & { reportingPersons: HierarchyUserSummary[]; reportingPersonIds: string[] }> {
+    const reportingPersons = fa.userId
+      ? await this.hierarchy.getReportingPersons(fa.userId)
+      : [];
+    return {
+      ...fa,
+      reportingPersons,
+      reportingPersonIds: reportingPersons.map((p) => p.id),
+    };
+  }
 
   private calculateAge(dob: string): number | null {
     if (!dob) return null;
@@ -398,11 +445,12 @@ export class FieldAssistanceService {
     const saved = await this.repo.save(entity);
     if (shouldProvisionLogin) {
       const withLogin = await this.provisionLoginAccountFromEntity(saved);
+      await this.syncReportingForFaUser(withLogin.userId, dto);
       return {
         code: HttpStatus.CREATED,
         message:
           'Field assistant created successfully. Login credentials have been emailed.',
-        data: withLogin,
+        data: await this.attachReportingMeta(withLogin),
       };
     }
 
@@ -412,7 +460,7 @@ export class FieldAssistanceService {
         status === 'Pending'
           ? 'Field agent registration submitted successfully. You will receive login credentials after super admin approval.'
           : 'Field assistant created successfully.',
-      data: saved,
+      data: await this.attachReportingMeta(saved),
     };
   }
 
@@ -649,6 +697,7 @@ export class FieldAssistanceService {
    */
   async list(
     query: ListFieldAssistantsQueryDto,
+    viewer?: { sub?: string; role?: string },
   ): Promise<APIResponseInterface<FieldAssistant[]>> {
     const page = Math.max(1, query.page ?? 1);
     const limit = Math.min(100, Math.max(1, query.limit ?? 10));
@@ -676,16 +725,46 @@ export class FieldAssistanceService {
       );
     }
 
+    if (viewer && !this.hierarchy.isSuperAdmin(viewer)) {
+      const accessible = await this.hierarchy.getAccessibleUserIds(viewer);
+      if (!accessible?.length) {
+        return {
+          code: HttpStatus.OK,
+          message: 'Field assistants fetched successfully',
+          data: [],
+          pagination: { total: 0, page, pagePerRecord: limit },
+        };
+      }
+      qb.andWhere('fa.user_id IN (:...accessibleIds)', {
+        accessibleIds: accessible,
+      });
+    }
+
     const [list, total] = await qb.skip(skip).take(limit).getManyAndCount();
+    const reportingMap = await this.hierarchy.getReportingPersonsMap(
+      list.map((f) => f.userId).filter((id): id is string => !!id),
+    );
+    const data = list.map((fa) => ({
+      ...fa,
+      reportingPersons: fa.userId
+        ? reportingMap.get(fa.userId) ?? []
+        : [],
+      reportingPersonIds: fa.userId
+        ? (reportingMap.get(fa.userId) ?? []).map((p) => p.id)
+        : [],
+    }));
     return {
       code: HttpStatus.OK,
       message: 'Field assistants fetched successfully',
-      data: list,
+      data: data as any,
       pagination: { total, page, pagePerRecord: limit },
     };
   }
 
-  async getById(id: string): Promise<APIResponseInterface<FieldAssistant>> {
+  async getById(
+    id: string,
+    viewer?: { sub?: string; role?: string },
+  ): Promise<APIResponseInterface<FieldAssistant>> {
     const fa = await this.repo.findOne({
       where: { id },
       relations: [
@@ -702,7 +781,19 @@ export class FieldAssistanceService {
       } as any,
     });
     if (!fa) throw new NotFoundException('Field assistant not found');
-    return { code: HttpStatus.OK, message: 'Field assistant fetched', data: fa };
+    if (viewer && !this.hierarchy.isSuperAdmin(viewer) && fa.userId) {
+      const allowed = await this.hierarchy.canAccessUser(viewer, fa.userId);
+      if (!allowed) {
+        throw new ForbiddenException(
+          'You can only view field agents within your reporting hierarchy',
+        );
+      }
+    }
+    return {
+      code: HttpStatus.OK,
+      message: 'Field assistant fetched',
+      data: (await this.attachReportingMeta(fa)) as any,
+    };
   }
 
   /** Logged-in field agent: full profile by user id (not FA uuid). */
@@ -785,10 +876,14 @@ export class FieldAssistanceService {
       ],
     });
 
+    if (saved?.userId) {
+      await this.syncReportingForFaUser(saved.userId, dto);
+    }
+
     return {
       code: HttpStatus.OK,
       message: 'Field assistant updated successfully',
-      data: saved!,
+      data: (await this.attachReportingMeta(saved!)) as any,
     };
   }
 
@@ -951,11 +1046,15 @@ export class FieldAssistanceService {
   private buildOnboardingPayload(
     fa: FieldAssistant,
     rates?: { casePrice: number; petrolRatePerKm: number },
+    reportingDisplayName?: string | null,
   ): FieldAgentOnboardingPayload {
     const fullName =
       fa.fullName?.trim() || `${fa.firstName} ${fa.lastName}`.trim();
     const joiningDate = fa.joiningDate ?? null;
-    const reportingManager = fa.reportingManager ?? 'Operations Manager';
+    const reportingManager =
+      reportingDisplayName?.trim() ||
+      fa.reportingManager ||
+      'Operations Manager';
     const employmentType = fa.partTimeOrFullTime ?? 'Full Time';
     const department =
       fa.fieldOrChoiceDepartment === 'Field'
@@ -1079,13 +1178,24 @@ export class FieldAssistanceService {
       throw new NotFoundException('Field assistant profile not found');
     }
     const settings = await this.walletService.getOrCreatePayoutSettings();
+    const reportingPersons = fa.userId
+      ? await this.hierarchy.getReportingPersons(fa.userId)
+      : [];
+    const reportingDisplay = reportingPersons.length
+      ? reportingPersons.map((p) => p.fullName).join(', ')
+      : null;
     return {
       code: HttpStatus.OK,
       message: 'Field agent onboarding fetched successfully',
-      data: this.buildOnboardingPayload(fa, {
-        casePrice: Number(settings.casePrice) || DEFAULT_CASE_PRICE,
-        petrolRatePerKm: Number(settings.petrolRatePerKm) || DEFAULT_PETROL_RATE_PER_KM,
-      }),
+      data: this.buildOnboardingPayload(
+        fa,
+        {
+          casePrice: Number(settings.casePrice) || DEFAULT_CASE_PRICE,
+          petrolRatePerKm:
+            Number(settings.petrolRatePerKm) || DEFAULT_PETROL_RATE_PER_KM,
+        },
+        reportingDisplay,
+      ),
     };
   }
 

@@ -1,6 +1,6 @@
 import { ForbiddenException, HttpStatus, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Client } from '../../client/entities/client.entity';
 import { User } from '../../user/entities/user.entity';
 import { DigitalVerification } from '../../digital-verification/entities/digital-verification.entity';
@@ -11,6 +11,7 @@ import { Role as RoleEntity } from '../../role/entities/role.entity';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { Role } from '../../../common/enums/role.enum';
 import { AuthedUser } from '../../../common/interfaces/authed-user.interface';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
 
 export type ChartPoint = { label: string; value: number };
 
@@ -27,6 +28,7 @@ export class DashboardAnalyticsService {
     private readonly physicalRepo: Repository<PhysicalVerification>,
     @InjectRepository(AuditLog) private readonly auditRepo: Repository<AuditLog>,
     @InjectRepository(RoleEntity) private readonly roleRepo: Repository<RoleEntity>,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
 
   async platformAnalytics(
@@ -36,7 +38,18 @@ export class DashboardAnalyticsService {
       throw new ForbiddenException('Platform analytics require platform access');
     }
 
-    const clients = await this.clientRepo.find();
+    const accessibleUserIds = await this.hierarchy.getAccessibleUserIds(user);
+    const accessibleClientIds =
+      await this.hierarchy.getAccessibleClientIds(user);
+
+    const clients =
+      accessibleClientIds === null
+        ? await this.clientRepo.find()
+        : accessibleClientIds.length
+          ? await this.clientRepo.find({
+              where: { id: In(accessibleClientIds) },
+            })
+          : [];
 
     const clientsTrend = this.monthTrend(
       clients.map((c) => c.createdAt).filter(Boolean) as Date[],
@@ -44,9 +57,15 @@ export class DashboardAnalyticsService {
     );
 
     const [digital, ocr, physical, auditRecent] = await Promise.all([
-      this.statusBreakdown(this.digitalRepo),
-      this.statusBreakdown(this.ocrRepo),
-      this.statusBreakdown(this.physicalRepo),
+      this.statusBreakdown(this.digitalRepo, undefined, accessibleClientIds),
+      this.statusBreakdown(this.ocrRepo, undefined, accessibleClientIds),
+      this.statusBreakdown(
+        this.physicalRepo,
+        undefined,
+        accessibleClientIds,
+        accessibleUserIds,
+        true,
+      ),
       this.auditDailyTrend(undefined, 14),
     ]);
 
@@ -69,6 +88,24 @@ export class DashboardAnalyticsService {
     const failed = digital.failed + ocr.failed + physical.failed;
     const done = reports + failed;
 
+    let teamInternalUsers = 0;
+    let teamFieldAgents = 0;
+    if (accessibleUserIds === null) {
+      teamInternalUsers = await this.userRepo.count({
+        where: { role: Role.INTERNAL_USER },
+      });
+      teamFieldAgents = await this.userRepo.count({
+        where: { role: Role.FIELD_AGENT },
+      });
+    } else if (accessibleUserIds.length) {
+      teamInternalUsers = await this.userRepo.count({
+        where: { id: In(accessibleUserIds), role: Role.INTERNAL_USER },
+      });
+      teamFieldAgents = await this.userRepo.count({
+        where: { id: In(accessibleUserIds), role: Role.FIELD_AGENT },
+      });
+    }
+
     return {
       code: HttpStatus.OK,
       message: 'Platform analytics fetched',
@@ -78,11 +115,20 @@ export class DashboardAnalyticsService {
         verificationMix,
         performance,
         auditTrend: auditRecent,
+        hierarchyScope: {
+          unrestricted: accessibleUserIds === null,
+          teamInternalUsers,
+          teamFieldAgents,
+          teamClients: clients.length,
+        },
         kpis: {
           totalCases,
           successRate: done ? Math.round((reports / done) * 100) : 0,
           reports,
           failed,
+          teamInternalUsers,
+          teamFieldAgents,
+          teamClients: clients.length,
         },
       },
     };
@@ -196,6 +242,9 @@ export class DashboardAnalyticsService {
   private async statusBreakdown(
     repo: Repository<any>,
     clientId?: string,
+    accessibleClientIds?: string[] | null,
+    accessibleUserIds?: string[] | null,
+    includeAssignedAgents = false,
   ): Promise<{
     total: number;
     draft: number;
@@ -203,19 +252,48 @@ export class DashboardAnalyticsService {
     reportGenerated: number;
     failed: number;
   }> {
-    const qb = repo.createQueryBuilder('r').select('r.status', 'status').addSelect('COUNT(*)', 'cnt');
-    if (clientId) {
-      qb.where('r.client_id = :clientId', { clientId });
-    }
-    qb.groupBy('r.status');
-    const rows = await qb.getRawMany<{ status: string; cnt: string }>();
-    const out = {
+    const empty = {
       total: 0,
       draft: 0,
       inProgress: 0,
       reportGenerated: 0,
       failed: 0,
     };
+
+    const qb = repo
+      .createQueryBuilder('r')
+      .select('r.status', 'status')
+      .addSelect('COUNT(*)', 'cnt');
+
+    if (clientId) {
+      qb.where('r.client_id = :clientId', { clientId });
+    } else if (accessibleClientIds !== null && accessibleClientIds !== undefined) {
+      // Hierarchy-scoped platform manager.
+      if (!accessibleClientIds.length && !(includeAssignedAgents && accessibleUserIds?.length)) {
+        return empty;
+      }
+      const parts: string[] = [];
+      const params: Record<string, string[]> = {};
+      if (accessibleClientIds.length) {
+        parts.push('r.client_id IN (:...accessibleClientIds)');
+        params.accessibleClientIds = accessibleClientIds;
+      }
+      if (includeAssignedAgents && accessibleUserIds?.length) {
+        parts.push('r.assigned_field_agent_user_id IN (:...accessibleUserIds)');
+        parts.push(`EXISTS (
+          SELECT 1 FROM physical_verification_visits hv
+          WHERE hv.physical_verification_id = r.id
+            AND hv.assigned_field_agent_user_id IN (:...accessibleUserIds)
+        )`);
+        params.accessibleUserIds = accessibleUserIds;
+      }
+      if (!parts.length) return empty;
+      qb.where(`(${parts.join(' OR ')})`, params);
+    }
+
+    qb.groupBy('r.status');
+    const rows = await qb.getRawMany<{ status: string; cnt: string }>();
+    const out = { ...empty };
     for (const row of rows) {
       const n = Number(row.cnt) || 0;
       out.total += n;

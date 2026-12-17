@@ -6,6 +6,7 @@ import {
   MaxLength,
   IsUUID,
   Matches,
+  IsArray,
 } from 'class-validator';
 
 export class CreateClientUserDto {
@@ -29,4 +30,10 @@ export class CreateClientUserDto {
   @IsString()
   @Matches(/^[0-9]{10}$/, { message: 'Mobile number must be 10 digits' })
   mobileNumber?: string;
+
+  /** Multiple reporting persons (manager user IDs). */
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  reportingPersonIds?: string[];
 }

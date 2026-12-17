@@ -27,6 +27,7 @@ import { AdminReviewNoteDto, RejectPhysicalVerificationDto } from '../dto/admin-
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { Role } from '../../../common/enums/role.enum';
 import { isPlatformStaff } from '../../../common/utils/platform-staff.util';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
 import type {
   PhysicalPartyDetails,
   PhysicalVerificationStatus,
@@ -138,6 +139,7 @@ export class PhysicalVerificationService {
     private autoAssignService: PhysicalVerificationAutoAssignService,
     @Inject(forwardRef(() => PhysicalVerificationMisService))
     private misService: PhysicalVerificationMisService,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
 
   private normalizeOptional(value?: string | null): string | null {
@@ -341,12 +343,39 @@ export class PhysicalVerificationService {
       throw new NotFoundException('Physical verification not found');
     }
     if (user.role === Role.FIELD_AGENT) {
-      if (!user.sub || record.assignedFieldAgentUserId !== user.sub) {
+      if (!user.sub) {
         throw new ForbiddenException('This case is not assigned to you');
+      }
+      if (record.assignedFieldAgentUserId !== user.sub) {
+        const visitAssigned = await this.repo.manager
+          .getRepository(PhysicalVerificationVisit)
+          .exist({
+            where: {
+              physicalVerificationId: record.id,
+              assignedFieldAgentUserId: user.sub,
+            } as any,
+          });
+        if (!visitAssigned) {
+          throw new ForbiddenException('This case is not assigned to you');
+        }
       }
       return record;
     }
-    if (!isPlatformStaff(user.role) && record.clientId !== user.clientId) {
+    if (isPlatformStaff(user.role)) {
+      const visits = await this.repo.manager
+        .getRepository(PhysicalVerificationVisit)
+        .find({
+          where: { physicalVerificationId: record.id },
+          select: ['assignedFieldAgentUserId'],
+        });
+      await this.hierarchy.assertCanAccessVerificationCase(user, {
+        clientId: record.clientId,
+        assignedFieldAgentUserIds: [
+          record.assignedFieldAgentUserId,
+          ...visits.map((v) => v.assignedFieldAgentUserId),
+        ],
+      });
+    } else if (record.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client verifications');
     }
     return record;
@@ -397,15 +426,30 @@ export class PhysicalVerificationService {
       if (!user.sub) {
         throw new ForbiddenException('Field agent identity missing');
       }
-      qb.andWhere('pv.assigned_field_agent_user_id = :agentUserId', {
-        agentUserId: user.sub,
-      });
+      qb.andWhere(
+        `(pv.assigned_field_agent_user_id = :agentUserId
+          OR EXISTS (
+            SELECT 1 FROM physical_verification_visits fav
+            WHERE fav.physical_verification_id = pv.id
+              AND fav.assigned_field_agent_user_id = :agentUserId
+          ))`,
+        { agentUserId: user.sub },
+      );
     } else if (isPlatformStaff(user.role)) {
       qb.leftJoinAndSelect('pv.client', 'client');
-      if (query.clientId?.trim()) {
-        qb.andWhere('pv.client_id = :filterClientId', {
-          filterClientId: query.clientId.trim(),
-        });
+      const allowed = await this.hierarchy.applyPhysicalHierarchyFilter(
+        qb as any,
+        'pv',
+        user,
+        query.clientId,
+      );
+      if (!allowed) {
+        return {
+          code: HttpStatus.OK,
+          message: 'Physical verifications fetched successfully',
+          data: [],
+          pagination: { total: 0, page, pagePerRecord: limit },
+        };
       }
     } else {
       qb.andWhere('pv.client_id = :clientId', { clientId: user.clientId });
@@ -520,11 +564,39 @@ export class PhysicalVerificationService {
       if (!user.sub) {
         throw new ForbiddenException('Field agent identity missing');
       }
-      qb.where('pv.assigned_field_agent_user_id = :agentUserId', { agentUserId: user.sub });
+      qb.where(
+        `(pv.assigned_field_agent_user_id = :agentUserId
+          OR EXISTS (
+            SELECT 1 FROM physical_verification_visits fav
+            WHERE fav.physical_verification_id = pv.id
+              AND fav.assigned_field_agent_user_id = :agentUserId
+          ))`,
+        { agentUserId: user.sub },
+      );
     } else if (isPlatformStaff(user.role)) {
-      const scoped = clientIdFilter?.trim();
-      if (scoped) {
-        qb.where('pv.client_id = :clientId', { clientId: scoped });
+      const allowed = await this.hierarchy.applyPhysicalHierarchyFilter(
+        qb as any,
+        'pv',
+        user,
+        clientIdFilter,
+      );
+      if (!allowed) {
+        return {
+          code: HttpStatus.OK,
+          message: 'Physical verification stats fetched successfully',
+          data: {
+            total: 0,
+            draft: 0,
+            inProgress: 0,
+            agentAssigned: 0,
+            agentDraft: 0,
+            agentSubmitted: 0,
+            approved: 0,
+            rejected: 0,
+            reportGenerated: 0,
+            failed: 0,
+          },
+        };
       }
     } else {
       qb.where('pv.client_id = :clientId', { clientId: user.clientId });
@@ -570,6 +642,7 @@ export class PhysicalVerificationService {
         throw new BadRequestException('Client is required');
       }
       clientId = resolved;
+      await this.hierarchy.assertCanAccessClient(user, clientId);
     } else {
       if (!user.clientId) {
         throw new ForbiddenException('Client context missing');
@@ -770,10 +843,7 @@ export class PhysicalVerificationService {
       throw new ForbiddenException('Only platform staff can assign field agents');
     }
 
-    const record = await this.repo.findOne({ where: { id } });
-    if (!record) {
-      throw new NotFoundException('Physical verification not found');
-    }
+    const record = await this.findOwned(id, user);
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('Completed verifications cannot be modified');
     }
@@ -793,6 +863,8 @@ export class PhysicalVerificationService {
         'Field agent can only be assigned when case is in progress or under review',
       );
     }
+
+    await this.hierarchy.assertCanAccessUser(user, dto.fieldAgentUserId);
 
     const agentUser = await this.userRepo.findOne({
       where: { id: dto.fieldAgentUserId },

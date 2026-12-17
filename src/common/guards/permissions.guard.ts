@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {
+  ANY_MODULE_PERMISSIONS_KEY,
   PERMISSIONS_KEY,
   type RequiredPermission,
 } from '../decorators/permissions.decorator';
@@ -24,7 +25,12 @@ export class PermissionsGuard implements CanActivate {
       PERMISSIONS_KEY,
       [context.getHandler(), context.getClass()],
     );
-    if (!required?.moduleCode) {
+    const anyModules = this.reflector.getAllAndOverride<RequiredPermission[]>(
+      ANY_MODULE_PERMISSIONS_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+
+    if (!required?.moduleCode && !anyModules?.length) {
       return true;
     }
 
@@ -35,6 +41,23 @@ export class PermissionsGuard implements CanActivate {
 
     if (user.role === Role.SUPER_ADMIN) {
       return true;
+    }
+
+    if (anyModules?.length) {
+      for (const opt of anyModules) {
+        const ok = await this.permissionsService.userHasPermission(
+          user.sub,
+          String(user.role),
+          opt.moduleCode,
+          opt.anyOf,
+        );
+        if (ok) return true;
+      }
+      throw new ForbiddenException(
+        `Missing permission on any of: ${anyModules
+          .map((m) => `${m.moduleCode}(${m.anyOf.join('|')})`)
+          .join(', ')}`,
+      );
     }
 
     const ok = await this.permissionsService.userHasPermission(

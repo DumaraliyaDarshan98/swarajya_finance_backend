@@ -32,8 +32,9 @@ export class PhysicalVerificationMisController {
   listForClient(
     @Param('clientId') clientId: string,
     @Query('status') status?: string,
+    @Request() req?: any,
   ) {
-    return this.misService.listForClient(clientId, status);
+    return this.misService.listForClient(clientId, status, req?.user);
   }
 
   /** Client portal: own MIS */

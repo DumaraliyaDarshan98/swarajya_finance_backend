@@ -1,0 +1,256 @@
+/**
+ * Single source of truth for Role Management ↔ Sidebar module sync.
+ * Keep in sync with frontend menu.service.ts moduleCode values.
+ *
+ * - isGroup: UI parent only (not granted via role_permissions / guards)
+ * - parentCode: Role UI tree parent (group or null for roots)
+ */
+export type AppModuleCatalogEntry = {
+  name: string;
+  code: string;
+  description: string;
+  sortOrder: number;
+  parentCode?: string | null;
+  isGroup?: boolean;
+};
+
+export const APP_MODULE_CATALOG: AppModuleCatalogEntry[] = [
+  {
+    name: 'Dashboard',
+    code: 'DASHBOARD',
+    description: 'Home dashboard',
+    sortOrder: 10,
+  },
+
+  {
+    name: 'Masters',
+    code: 'GROUP_MASTERS',
+    description: 'Master data configuration',
+    sortOrder: 20,
+    isGroup: true,
+  },
+  {
+    name: 'Physical Verification Types',
+    code: 'PHYSICAL_VERIFICATION_TYPE',
+    description: 'Physical case verification type master',
+    sortOrder: 21,
+    parentCode: 'GROUP_MASTERS',
+  },
+  {
+    name: 'Physical Sub Categories',
+    code: 'PHYSICAL_VERIFICATION_SUB_CATEGORY',
+    description: 'Physical case sub category master',
+    sortOrder: 22,
+    parentCode: 'GROUP_MASTERS',
+  },
+  {
+    name: 'Physical Products',
+    code: 'PHYSICAL_PRODUCT',
+    description: 'Physical case product master',
+    sortOrder: 23,
+    parentCode: 'GROUP_MASTERS',
+  },
+  {
+    name: 'Training',
+    code: 'TRAINING',
+    description: 'Training lessons and certificates',
+    sortOrder: 24,
+    parentCode: 'GROUP_MASTERS',
+  },
+  {
+    name: 'Portal List',
+    code: 'PORTAL_LIST',
+    description: 'Portal catalog master',
+    sortOrder: 25,
+    parentCode: 'GROUP_MASTERS',
+  },
+  {
+    name: 'AI Tools',
+    code: 'AI_TOOLS',
+    description: 'AI tools master',
+    sortOrder: 26,
+    parentCode: 'GROUP_MASTERS',
+  },
+  {
+    name: 'RCU Triggers',
+    code: 'RCU_TRIGGERS',
+    description: 'RCU trigger catalog',
+    sortOrder: 27,
+    parentCode: 'GROUP_MASTERS',
+  },
+  {
+    name: 'Forensic Checks',
+    code: 'FORENSIC_CHECKS',
+    description: 'Forensic checks catalog',
+    sortOrder: 28,
+    parentCode: 'GROUP_MASTERS',
+  },
+
+  {
+    name: 'Finance',
+    code: 'GROUP_FINANCE',
+    description: 'Revenue, expenses, and salary finance',
+    sortOrder: 30,
+    isGroup: true,
+  },
+  {
+    name: 'Billing & Finance',
+    code: 'BILLING',
+    description: 'Tax, billing rates, revenue, expenses, salary payments',
+    sortOrder: 31,
+    parentCode: 'GROUP_FINANCE',
+  },
+
+  {
+    name: 'User Management',
+    code: 'GROUP_USER_MGMT',
+    description: 'Platform users, attendance, leave, clients, and roles',
+    sortOrder: 40,
+    isGroup: true,
+  },
+  {
+    name: 'Internal Users',
+    code: 'INTERNAL_USER_MANAGEMENT',
+    description: 'Internal employees and reporting hierarchy',
+    sortOrder: 41,
+    parentCode: 'GROUP_USER_MGMT',
+  },
+  {
+    name: 'Attendance',
+    code: 'ATTENDANCE',
+    description: 'Internal user attendance administration',
+    sortOrder: 42,
+    parentCode: 'GROUP_USER_MGMT',
+  },
+  {
+    name: 'Leave Management',
+    code: 'LEAVE_MANAGEMENT',
+    description: 'Leave request approvals and leave administration',
+    sortOrder: 43,
+    parentCode: 'GROUP_USER_MGMT',
+  },
+  {
+    name: 'Client Management',
+    code: 'CLIENT_MANAGEMENT',
+    description: 'Manage client organizations',
+    sortOrder: 44,
+    parentCode: 'GROUP_USER_MGMT',
+  },
+  {
+    name: 'Role Management',
+    code: 'ROLE_MANAGEMENT',
+    description: 'Manage roles and module permissions',
+    sortOrder: 45,
+    parentCode: 'GROUP_USER_MGMT',
+  },
+
+  {
+    name: 'Audit Logs / Reports',
+    code: 'AUDIT_LOG',
+    description: 'Security and activity audit trails / reports',
+    sortOrder: 50,
+  },
+
+  {
+    name: 'Hiring',
+    code: 'GROUP_HIRING',
+    description: 'Hiring positions, departments, designations',
+    sortOrder: 60,
+    isGroup: true,
+  },
+  {
+    name: 'Hiring Positions',
+    code: 'HIRING_POSITIONS',
+    description: 'Open hiring positions',
+    sortOrder: 61,
+    parentCode: 'GROUP_HIRING',
+  },
+  {
+    name: 'Departments',
+    code: 'DEPARTMENTS',
+    description: 'Hiring department master',
+    sortOrder: 62,
+    parentCode: 'GROUP_HIRING',
+  },
+  {
+    name: 'Designations',
+    code: 'DESIGNATIONS',
+    description: 'Hiring designation master',
+    sortOrder: 63,
+    parentCode: 'GROUP_HIRING',
+  },
+
+  {
+    name: 'Verification',
+    code: 'GROUP_VERIFICATION',
+    description: 'Digital, OCR, and physical verification cases',
+    sortOrder: 70,
+    isGroup: true,
+  },
+  {
+    name: 'Verification Cases',
+    code: 'VERIFICATION',
+    description: 'Physical / digital / OCR verification workflows',
+    sortOrder: 71,
+    parentCode: 'GROUP_VERIFICATION',
+  },
+
+  {
+    name: 'Field Agent',
+    code: 'GROUP_FIELD_AGENT',
+    description: 'Field agents, attendance, wallet, withdrawals',
+    sortOrder: 80,
+    isGroup: true,
+  },
+  {
+    name: 'Field Agents',
+    code: 'FIELD_AGENT',
+    description: 'Agent listing, attendance, wallet, payouts',
+    sortOrder: 81,
+    parentCode: 'GROUP_FIELD_AGENT',
+  },
+
+  {
+    name: 'Settings',
+    code: 'SETTINGS',
+    description: 'Application settings, holidays, offer letter config',
+    sortOrder: 90,
+  },
+
+  {
+    name: 'Client Users',
+    code: 'USER_MANAGEMENT',
+    description: 'Manage client / organization users',
+    sortOrder: 100,
+  },
+];
+
+/** Platform-only codes hidden from client-tenant role UIs. */
+export const PLATFORM_ONLY_MODULE_CODES = new Set([
+  'GROUP_MASTERS',
+  'GROUP_FINANCE',
+  'GROUP_USER_MGMT',
+  'GROUP_HIRING',
+  'GROUP_VERIFICATION',
+  'GROUP_FIELD_AGENT',
+  'CLIENT_MANAGEMENT',
+  'INTERNAL_USER_MANAGEMENT',
+  'ATTENDANCE',
+  'LEAVE_MANAGEMENT',
+  'FIELD_AGENT',
+  'PORTAL_LIST',
+  'AI_TOOLS',
+  'RCU_TRIGGERS',
+  'FORENSIC_CHECKS',
+  'DEPARTMENTS',
+  'DESIGNATIONS',
+  'HIRING_POSITIONS',
+  'PHYSICAL_VERIFICATION_TYPE',
+  'PHYSICAL_VERIFICATION_SUB_CATEGORY',
+  'PHYSICAL_PRODUCT',
+]);
+
+/** Assignable (non-group) codes for Super Admin full access. */
+export const ASSIGNABLE_MODULE_CODES = APP_MODULE_CATALOG.filter(
+  (m) => !m.isGroup,
+).map((m) => m.code);

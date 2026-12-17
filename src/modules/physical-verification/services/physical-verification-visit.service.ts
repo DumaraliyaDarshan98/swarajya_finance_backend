@@ -23,6 +23,7 @@ import { SubmitCustomFormAnswersDto } from '../dto/physical-form-template.dto';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { Role } from '../../../common/enums/role.enum';
 import { isPlatformStaff } from '../../../common/utils/platform-staff.util';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
 import { User } from '../../user/entities/user.entity';
 import { FieldAssistant } from '../../field-assistance/entities/field-assistant.entity';
 import { ListAgentVisitsQueryDto } from '../dto/list-agent-visits-query.dto';
@@ -44,6 +45,7 @@ import { PhysicalFormTemplateService } from './physical-form-template.service';
 import { FieldAgentWalletService } from '../../field-agent-wallet/services/field-agent-wallet.service';
 import { routeDistanceKm } from '../../field-agent-wallet/helpers/distance.helper';
 import { captureLocationMedia } from '../helpers/location-capture.helper';
+import { FieldAgentTrackingGateway } from '../gateways/field-agent-tracking.gateway';
 
 type AuthedUser = { role: Role; clientId?: string; sub?: string };
 type UploadedFileLike = { buffer: Buffer; mimetype: string; originalname: string; size: number };
@@ -68,6 +70,8 @@ export class PhysicalVerificationVisitService {
     @Inject(forwardRef(() => PhysicalVerificationService))
     private physicalVerificationService: PhysicalVerificationService,
     private fieldAgentWalletService: FieldAgentWalletService,
+    private readonly hierarchy: ReportingHierarchyService,
+    private readonly trackingGateway: FieldAgentTrackingGateway,
   ) {}
 
   async createVisitsForParent(
@@ -177,6 +181,7 @@ export class PhysicalVerificationVisitService {
     if (!isPlatformStaff(user.role)) {
       throw new ForbiddenException('Only platform staff can view agent visits');
     }
+    await this.hierarchy.assertCanAccessUser(user, query.fieldAgentUserId);
 
     const page = Math.max(1, query.page ?? 1);
     const limit = Math.min(100, Math.max(1, query.limit ?? 10));
@@ -292,6 +297,8 @@ export class PhysicalVerificationVisitService {
     if (!isPlatformStaff(user.role)) {
       throw new ForbiddenException('Only platform staff can assign field agents');
     }
+    await this.findVisitOwned(visitId, user);
+    await this.hierarchy.assertCanAccessUser(user, dto.fieldAgentUserId);
     return this.assignVisitAgentInternal(visitId, dto, user, false);
   }
 
@@ -341,6 +348,10 @@ export class PhysicalVerificationVisitService {
 
     const saved = await this.visitRepo.save(visit);
     await this.syncParentFromVisits(visit.physicalVerificationId);
+    if (saved.assignedFieldAgentUserId) {
+      this.trackingGateway.emitWorkMapRefresh(saved.assignedFieldAgentUserId, 'assigned');
+      this.emitStopUpdated(saved, 'assigned');
+    }
 
     const performerName = await this.resolvePerformerName(user.sub);
     const label = visit.addressType === 'RESIDENTIAL' ? 'Residential' : 'Office';
@@ -550,6 +561,10 @@ export class PhysicalVerificationVisitService {
 
     const saved = await this.visitRepo.save(visit);
     await this.syncParentFromVisits(visit.physicalVerificationId);
+    this.emitStopUpdated(saved, 'submitted');
+    if (saved.assignedFieldAgentUserId) {
+      this.trackingGateway.emitWorkMapRefresh(saved.assignedFieldAgentUserId, 'submitted');
+    }
 
     if (autoApproved) {
       try {
@@ -643,6 +658,7 @@ export class PhysicalVerificationVisitService {
 
     const saved = await this.visitRepo.save(visit);
     await this.syncParentFromVisits(visit.physicalVerificationId);
+    this.emitTrackingLocation(saved, point, isDriving);
     return { code: HttpStatus.OK, message: 'Agent location updated', data: saved };
   }
 
@@ -680,6 +696,11 @@ export class PhysicalVerificationVisitService {
 
     const saved = await this.visitRepo.save(visit);
     await this.syncParentFromVisits(visit.physicalVerificationId);
+    this.emitTrackingLocation(saved, point, true);
+    this.trackingGateway.emitWorkMapRefresh(
+      saved.assignedFieldAgentUserId ?? user.sub ?? '',
+      'trip_started',
+    );
 
     const performerName = await this.resolvePerformerName(user.sub);
     const label = visit.addressType === 'RESIDENTIAL' ? 'Residential' : 'Office';
@@ -772,6 +793,8 @@ export class PhysicalVerificationVisitService {
 
     const saved = await this.visitRepo.save(visit);
     await this.syncParentFromVisits(visit.physicalVerificationId);
+    this.emitTrackingLocation(saved, point, false);
+    this.emitStopUpdated(saved, 'trip_ended', point);
 
     const performerName = await this.resolvePerformerName(user.sub);
     const captureCount = saved.fieldAgentSubmission?.locationCapture?.images?.length ?? 0;
@@ -974,7 +997,19 @@ export class PhysicalVerificationVisitService {
   private async findParentOwned(id: string, user: AuthedUser): Promise<PhysicalVerification> {
     const record = await this.parentRepo.findOne({ where: { id } });
     if (!record) throw new NotFoundException('Physical verification not found');
-    if (!isPlatformStaff(user.role) && record.clientId !== user.clientId) {
+    if (isPlatformStaff(user.role)) {
+      const visits = await this.visitRepo.find({
+        where: { physicalVerificationId: record.id },
+        select: ['assignedFieldAgentUserId'],
+      });
+      await this.hierarchy.assertCanAccessVerificationCase(user, {
+        clientId: record.clientId,
+        assignedFieldAgentUserIds: [
+          record.assignedFieldAgentUserId,
+          ...visits.map((v) => v.assignedFieldAgentUserId),
+        ],
+      });
+    } else if (record.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client verifications');
     }
     return record;
@@ -993,7 +1028,15 @@ export class PhysicalVerificationVisitService {
       where: { id: visit.physicalVerificationId },
     });
     if (!parent) throw new NotFoundException('Parent case not found');
-    if (!isPlatformStaff(user.role) && parent.clientId !== user.clientId) {
+    if (isPlatformStaff(user.role)) {
+      await this.hierarchy.assertCanAccessVerificationCase(user, {
+        clientId: parent.clientId,
+        assignedFieldAgentUserIds: [
+          parent.assignedFieldAgentUserId,
+          visit.assignedFieldAgentUserId,
+        ],
+      });
+    } else if (parent.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client verifications');
     }
     return visit;
@@ -1042,5 +1085,45 @@ export class PhysicalVerificationVisitService {
       metadata: metadata ?? null,
     });
     await this.logRepo.save(log);
+  }
+
+  private emitTrackingLocation(
+    visit: PhysicalVerificationVisit,
+    point: { latitude: string; longitude: string; capturedAt?: string },
+    isDriving: boolean,
+  ): void {
+    const fieldAgentUserId = visit.assignedFieldAgentUserId;
+    if (!fieldAgentUserId) return;
+    const latitude = Number(point.latitude);
+    const longitude = Number(point.longitude);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+
+    this.trackingGateway.emitLocationUpdate({
+      fieldAgentUserId,
+      visitId: visit.id,
+      latitude,
+      longitude,
+      isDriving,
+      capturedAt: point.capturedAt ?? new Date().toISOString(),
+      status: visit.status,
+    });
+  }
+
+  private emitStopUpdated(
+    visit: PhysicalVerificationVisit,
+    reason: 'trip_ended' | 'submitted' | 'tracking' | 'assigned',
+    point?: { latitude: string; longitude: string; capturedAt?: string } | null,
+  ): void {
+    const fieldAgentUserId = visit.assignedFieldAgentUserId;
+    if (!fieldAgentUserId) return;
+    this.trackingGateway.emitStopUpdate({
+      fieldAgentUserId,
+      visitId: visit.id,
+      status: visit.status,
+      latitude: point?.latitude != null ? Number(point.latitude) : null,
+      longitude: point?.longitude != null ? Number(point.longitude) : null,
+      capturedAt: point?.capturedAt ?? new Date().toISOString(),
+      reason,
+    });
   }
 }

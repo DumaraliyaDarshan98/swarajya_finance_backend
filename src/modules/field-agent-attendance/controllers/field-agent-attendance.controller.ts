@@ -109,7 +109,7 @@ export class FieldAgentAttendanceController {
   @Get('admin')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
-  listAdmin(@Query() query: ListAttendanceQueryDto) {
-    return this.service.listAdmin(query);
+  listAdmin(@Query() query: ListAttendanceQueryDto, @Request() req: AuthedReq) {
+    return this.service.listAdmin(query, req.user);
   }
 }

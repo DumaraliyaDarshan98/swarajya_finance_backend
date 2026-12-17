@@ -18,6 +18,11 @@ import { UpdateRoleDto } from '../dto/update-role.dto';
 import { ListRolesQueryDto } from '../dto/list-roles-query.dto';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { Role as RoleEnum } from '../../../common/enums/role.enum';
+import {
+  APP_MODULE_CATALOG,
+  PLATFORM_ONLY_MODULE_CODES,
+} from '../../../common/constants/app-module-catalog';
+import { randomUUID } from 'crypto';
 
 type RequestUser = { role: string; clientId?: string };
 
@@ -97,6 +102,8 @@ export class RolesService {
         );
       }
     }
+
+    await this.assertUniqueRoleName(dto.name, dto.clientId ?? null);
 
     const role = this.roleRepo.create({
       name: dto.name,
@@ -226,7 +233,14 @@ export class RolesService {
     if (!role) throw new NotFoundException('Role not found');
     this.assertRoleClientAccess(user, role);
 
-    if (dto.name != null) role.name = dto.name;
+    if (dto.name != null && dto.name.trim() !== role.name) {
+      await this.assertUniqueRoleName(
+        dto.name,
+        role.client?.id ?? null,
+        id,
+      );
+      role.name = dto.name;
+    }
     if (dto.description != null) role.description = dto.description;
     if (dto.isActive != null) role.isActive = dto.isActive;
     await this.roleRepo.save(role);
@@ -277,17 +291,51 @@ export class RolesService {
     };
   }
 
+  /**
+   * Role names must be unique within the same tenant scope
+   * (platform roles: client_id IS NULL; client roles: same client).
+   */
+  private async assertUniqueRoleName(
+    name: string,
+    clientId: string | null,
+    excludeRoleId?: string,
+  ): Promise<void> {
+    const trimmed = (name ?? '').trim();
+    if (!trimmed) {
+      throw new ConflictException('Role name is required');
+    }
+    const qb = this.roleRepo
+      .createQueryBuilder('role')
+      .where('LOWER(role.name) = LOWER(:name)', { name: trimmed });
+    if (clientId) {
+      qb.andWhere('role.client_id = :clientId', { clientId });
+    } else {
+      qb.andWhere('role.client_id IS NULL');
+    }
+    if (excludeRoleId) {
+      qb.andWhere('role.id != :excludeRoleId', { excludeRoleId });
+    }
+    const existing = await qb.getOne();
+    if (existing) {
+      throw new ConflictException(
+        'A role with this name already exists in this organization',
+      );
+    }
+  }
+
   private async savePermissions(
     roleId: string,
     permissions: { moduleId: string; permissions: string[] }[],
   ) {
     const modules = await this.moduleRepo.find();
-    const codeById = new Map(modules.map((m) => [m.id, m.code]));
+    const byId = new Map(modules.map((m) => [m.id, m]));
     const auditAllowed = new Set([Permission.VIEW, Permission.LIST]);
 
     const toInsert: Partial<RolePermission>[] = [];
     for (const p of permissions) {
-      const moduleCode = codeById.get(p.moduleId);
+      const mod = byId.get(p.moduleId);
+      if (!mod || mod.isGroup) continue; // groups are UI-only
+      const moduleCode = mod.code;
       for (const perm of p.permissions) {
         if (!Object.values(Permission).includes(perm as Permission)) continue;
         // Audit logs are read-only — ignore ADD/EDIT/DELETE even if sent by older clients.
@@ -311,23 +359,6 @@ export class RolesService {
     }
   }
 
-  /** Modules only relevant to platform (super-admin / internal) role screens & nav. */
-  private static readonly PLATFORM_ONLY_MODULE_CODES = new Set([
-    'CLIENT_MANAGEMENT',
-    'INTERNAL_USER_MANAGEMENT',
-    'FIELD_AGENT',
-    'PORTAL_LIST',
-    'AI_TOOLS',
-    'RCU_TRIGGERS',
-    'FORENSIC_CHECKS',
-    'DEPARTMENTS',
-    'DESIGNATIONS',
-    'PHYSICAL_VERIFICATION_TYPE',
-    'PHYSICAL_VERIFICATION_SUB_CATEGORY',
-    'PHYSICAL_PRODUCT',
-  ]);
-  // AUDIT_LOG is available to both platform and client role UIs
-
   async getModules(user?: {
     role: string;
   }): Promise<APIResponseInterface<AppModule[]>> {
@@ -337,9 +368,7 @@ export class RolesService {
 
     if (role === RoleEnum.CLIENT_ADMIN || role === RoleEnum.CLIENT_USER) {
       // Client role UI: only modules that appear in client-admin nav / features
-      filtered = list.filter(
-        (m) => !RolesService.PLATFORM_ONLY_MODULE_CODES.has(m.code),
-      );
+      filtered = list.filter((m) => !PLATFORM_ONLY_MODULE_CODES.has(m.code));
     }
 
     return {
@@ -365,137 +394,108 @@ export class RolesService {
     }
   }
 
+  /**
+   * Idempotent catalog sync: insert missing modules, update name/parent/sort/group.
+   * Also backfills ATTENDANCE / LEAVE_MANAGEMENT for roles that already had IUM.
+   */
   async seedModulesIfEmpty(): Promise<void> {
-    /** Keep in sync with frontend nav (menu.service) moduleCode values. */
-    const defaults = [
-      {
-        name: 'Dashboard',
-        code: 'DASHBOARD',
-        description: 'Home dashboard',
-        sortOrder: 0,
-      },
-      {
-        name: 'Client Management',
-        code: 'CLIENT_MANAGEMENT',
-        description: 'Manage client organizations',
-        sortOrder: 1,
-      },
-      {
-        name: 'User Management',
-        code: 'USER_MANAGEMENT',
-        description: 'Manage client / organization users',
-        sortOrder: 2,
-      },
-      {
-        name: 'Role Management',
-        code: 'ROLE_MANAGEMENT',
-        description: 'Manage roles and module permissions',
-        sortOrder: 3,
-      },
-      {
-        name: 'Settings',
-        code: 'SETTINGS',
-        description: 'Application / client settings',
-        sortOrder: 4,
-      },
-      {
-        name: 'Internal User Management',
-        code: 'INTERNAL_USER_MANAGEMENT',
-        description: 'Manage platform internal users',
-        sortOrder: 5,
-      },
-      {
-        name: 'Verification',
-        code: 'VERIFICATION',
-        description: 'Digital, OCR, and physical verification',
-        sortOrder: 6,
-      },
-      {
-        name: 'Field Agent',
-        code: 'FIELD_AGENT',
-        description: 'Field agents, attendance, wallet, withdrawals',
-        sortOrder: 7,
-      },
-      {
-        name: 'Portal List',
-        code: 'PORTAL_LIST',
-        description: 'Portal catalog master',
-        sortOrder: 8,
-      },
-      {
-        name: 'AI Tools',
-        code: 'AI_TOOLS',
-        description: 'AI tools master',
-        sortOrder: 9,
-      },
-      {
-        name: 'RCU Triggers',
-        code: 'RCU_TRIGGERS',
-        description: 'RCU trigger catalog',
-        sortOrder: 10,
-      },
-      {
-        name: 'Forensic Checks',
-        code: 'FORENSIC_CHECKS',
-        description: 'Forensic checks catalog',
-        sortOrder: 11,
-      },
-      {
-        name: 'Departments',
-        code: 'DEPARTMENTS',
-        description: 'Hiring department master',
-        sortOrder: 12,
-      },
-      {
-        name: 'Designations',
-        code: 'DESIGNATIONS',
-        description: 'Hiring designation master',
-        sortOrder: 13,
-      },
-      {
-        name: 'Physical Verification Types',
-        code: 'PHYSICAL_VERIFICATION_TYPE',
-        description: 'Physical case verification type master',
-        sortOrder: 14,
-      },
-      {
-        name: 'Physical Sub Categories',
-        code: 'PHYSICAL_VERIFICATION_SUB_CATEGORY',
-        description: 'Physical case sub category master',
-        sortOrder: 15,
-      },
-      {
-        name: 'Physical Products',
-        code: 'PHYSICAL_PRODUCT',
-        description: 'Physical case product master',
-        sortOrder: 16,
-      },
-      {
-        name: 'Training',
-        code: 'TRAINING',
-        description: 'Training lessons and certificates',
-        sortOrder: 17,
-      },
-      {
-        name: 'Billing',
-        code: 'BILLING',
-        description: 'Billing rates and usage',
-        sortOrder: 18,
-      },
-      {
-        name: 'Audit Logs',
-        code: 'AUDIT_LOG',
-        description: 'View security and activity audit trails',
-        sortOrder: 19,
-      },
-    ];
-    const existing = await this.moduleRepo.find({
-      select: { id: true, code: true } as any,
+    await this.ensureModuleCatalogSynced();
+  }
+
+  async ensureModuleCatalogSynced(): Promise<void> {
+    const existing = await this.moduleRepo.find();
+    const byCode = new Map(existing.map((m) => [m.code, m]));
+
+    // Pass 1: update existing rows first (avoids unique-name clashes when renaming).
+    for (const entry of APP_MODULE_CATALOG) {
+      const row = byCode.get(entry.code);
+      if (!row) continue;
+      let dirty = false;
+      if (row.name !== entry.name) {
+        row.name = entry.name;
+        dirty = true;
+      }
+      if ((row.description || '') !== entry.description) {
+        row.description = entry.description;
+        dirty = true;
+      }
+      if (row.sortOrder !== entry.sortOrder) {
+        row.sortOrder = entry.sortOrder;
+        dirty = true;
+      }
+      const nextParent = entry.parentCode ?? null;
+      if ((row.parentCode ?? null) !== nextParent) {
+        row.parentCode = nextParent;
+        dirty = true;
+      }
+      const nextGroup = !!entry.isGroup;
+      if (!!row.isGroup !== nextGroup) {
+        row.isGroup = nextGroup;
+        dirty = true;
+      }
+      if (dirty) await this.moduleRepo.save(row);
+    }
+
+    // Pass 2: insert missing codes.
+    for (const entry of APP_MODULE_CATALOG) {
+      if (byCode.has(entry.code)) continue;
+      const created = this.moduleRepo.create({
+        id: randomUUID(),
+        name: entry.name,
+        code: entry.code,
+        description: entry.description,
+        sortOrder: entry.sortOrder,
+        parentCode: entry.parentCode ?? null,
+        isGroup: !!entry.isGroup,
+      });
+      await this.moduleRepo.save(created);
+      byCode.set(entry.code, created);
+    }
+
+    await this.backfillAttendanceLeaveFromInternalUserMgmt(byCode);
+  }
+
+  /**
+   * Preserve existing access: roles with INTERNAL_USER_MANAGEMENT also receive
+   * ATTENDANCE + LEAVE_MANAGEMENT with the same action set (idempotent).
+   */
+  private async backfillAttendanceLeaveFromInternalUserMgmt(
+    byCode: Map<string, AppModule>,
+  ): Promise<void> {
+    const ium = byCode.get('INTERNAL_USER_MANAGEMENT');
+    const attendance = byCode.get('ATTENDANCE');
+    const leave = byCode.get('LEAVE_MANAGEMENT');
+    if (!ium || !attendance || !leave) return;
+
+    const iumPerms = await this.rolePermissionRepo.find({
+      where: { moduleId: ium.id },
     });
-    const existingCodes = new Set(existing.map((m) => m.code));
-    const toInsert = defaults.filter((m) => !existingCodes.has(m.code));
-    if (toInsert.length) {
-      await this.moduleRepo.insert(toInsert);
+    if (!iumPerms.length) return;
+
+    const byRole = new Map<string, string[]>();
+    for (const rp of iumPerms) {
+      const list = byRole.get(rp.roleId) || [];
+      if (!list.includes(rp.permission)) list.push(rp.permission);
+      byRole.set(rp.roleId, list);
+    }
+
+    for (const [roleId, perms] of byRole) {
+      for (const target of [attendance, leave]) {
+        const existing = await this.rolePermissionRepo.find({
+          where: { roleId, moduleId: target.id },
+        });
+        const have = new Set(existing.map((e) => e.permission));
+        const missing = perms.filter((p) => !have.has(p as Permission));
+        if (!missing.length) continue;
+        await this.rolePermissionRepo.insert(
+          missing.map((permission) => ({
+            id: randomUUID(),
+            roleId,
+            moduleId: target.id,
+            permission: permission as Permission,
+          })) as Parameters<typeof this.rolePermissionRepo.insert>[0],
+        );
+      }
     }
   }
 }

@@ -10,7 +10,9 @@ import {
 import { InternalUserAttendanceService } from '../services/internal-user-attendance.service';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
+import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
+import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 import {
   ListIuAttendanceQueryDto,
@@ -74,8 +76,13 @@ export class InternalUserAttendanceController {
   }
 
   @Get('admin')
-  @Roles(Role.SUPER_ADMIN)
-  listAdmin(@Query() query: ListIuAttendanceQueryDto) {
-    return this.service.listAdmin(query);
+  @UseGuards(PermissionsGuard)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('ATTENDANCE', 'VIEW', 'LIST')
+  listAdmin(
+    @Query() query: ListIuAttendanceQueryDto,
+    @Request() req: { user: { sub: string; role: string } },
+  ) {
+    return this.service.listAdmin(query, req.user);
   }
 }

@@ -24,6 +24,7 @@ import {
   LeaveRequestListQueryDto,
   ReviewLeaveRequestDto,
 } from '../dto/leave-request.dto';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
 
 @Injectable()
 export class LeaveRequestService {
@@ -35,6 +36,7 @@ export class LeaveRequestService {
     private readonly payrollPolicy: PayrollPolicyService,
     private readonly leaveBalance: LeaveBalanceService,
     private readonly attendance: InternalUserAttendanceService,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
 
   private moneyNum(n: number | string): number {
@@ -144,6 +146,7 @@ export class LeaveRequestService {
 
   async listAdmin(
     query?: LeaveRequestListQueryDto,
+    viewer?: { sub?: string; role?: string },
   ): Promise<APIResponseInterface<{ items: ReturnType<LeaveRequestService['toView']>[] }>> {
     const qb = this.repo.createQueryBuilder('r').orderBy('r.created_at', 'DESC');
     if (query?.status) qb.andWhere('r.status = :st', { st: query.status });
@@ -154,12 +157,48 @@ export class LeaveRequestService {
     if (query?.month) {
       qb.andWhere('MONTH(r.from_date) = :month', { month: query.month });
     }
+
+    if (viewer && !this.hierarchy.isSuperAdmin(viewer)) {
+      const accessible = await this.hierarchy.getAccessibleUserIds(viewer);
+      if (!accessible?.length) {
+        return {
+          code: HttpStatus.OK,
+          message: 'Leave requests loaded',
+          data: { items: [] },
+        };
+      }
+      qb.andWhere('r.user_id IN (:...accessibleIds)', {
+        accessibleIds: accessible,
+      });
+    }
+
     const items = await qb.getMany();
     return {
       code: HttpStatus.OK,
       message: 'Leave requests loaded',
       data: { items: items.map((i) => this.toView(i)) },
     };
+  }
+
+  private async assertCanReview(
+    actorUserId: string,
+    leaveUserId: string,
+  ): Promise<void> {
+    const actor = await this.userRepo.findOne({
+      where: { id: actorUserId },
+      select: ['id', 'role'],
+    });
+    if (!actor) throw new ForbiddenException('Actor not found');
+    if (actor.role === Role.SUPER_ADMIN) return;
+    const allowed = await this.hierarchy.canAccessUser(
+      { sub: actorUserId, role: actor.role },
+      leaveUserId,
+    );
+    if (!allowed || actorUserId === leaveUserId) {
+      throw new ForbiddenException(
+        'You can only review leave for users in your reporting hierarchy',
+      );
+    }
   }
 
   async apply(
@@ -269,6 +308,7 @@ export class LeaveRequestService {
   ): Promise<APIResponseInterface<ReturnType<LeaveRequestService['toView']>>> {
     const row = await this.repo.findOne({ where: { id } });
     if (!row) throw new NotFoundException('Leave request not found');
+    await this.assertCanReview(actorUserId, row.userId);
 
     // Already approved — allow admin to refresh review note only
     if (row.status === 'APPROVED') {
@@ -357,6 +397,7 @@ export class LeaveRequestService {
   ): Promise<APIResponseInterface<ReturnType<LeaveRequestService['toView']>>> {
     const row = await this.repo.findOne({ where: { id } });
     if (!row) throw new NotFoundException('Leave request not found');
+    await this.assertCanReview(actorUserId, row.userId);
 
     // Reverse an approved leave: restore balance + clear attendance markers
     if (row.status === 'APPROVED') {

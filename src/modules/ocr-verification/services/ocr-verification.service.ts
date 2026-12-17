@@ -24,6 +24,7 @@ import { VerificationEnrichmentService } from '../../verification-enrichment/ser
 import { scrapeInputFromExtractedDocs } from '../../verification-enrichment/helpers/extract-scrape-input.helper';
 import { Role } from '../../../common/enums/role.enum';
 import { isPlatformStaff } from '../../../common/utils/platform-staff.util';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
 import type {
   OcrCaseForensicSummary,
   OcrDocumentEntry,
@@ -33,7 +34,7 @@ import type {
   OcrVerificationStatus,
 } from '../interfaces/ocr-documents-payload.interface';
 
-type AuthedUser = { role: Role; clientId?: string };
+type AuthedUser = { role: Role; clientId?: string; sub?: string };
 
 type UploadedFileLike = {
   buffer: Buffer;
@@ -82,6 +83,7 @@ export class OcrVerificationService {
     private rcuTriggersService: RcuTriggersService,
     private forensicChecksService: ForensicChecksService,
     private enrichment: VerificationEnrichmentService,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
 
   private ensureUploadDir(): void {
@@ -296,7 +298,11 @@ export class OcrVerificationService {
     if (!record) {
       throw new NotFoundException('OCR verification not found');
     }
-    if (!isPlatformStaff(user.role) && record.clientId !== user.clientId) {
+    if (isPlatformStaff(user.role)) {
+      await this.hierarchy.assertCanAccessVerificationCase(user, {
+        clientId: record.clientId,
+      });
+    } else if (record.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client OCR verifications');
     }
     return record;
@@ -519,10 +525,19 @@ export class OcrVerificationService {
 
     if (isPlatformStaff(user.role)) {
       qb.leftJoinAndSelect('ov.client', 'client');
-      if (query.clientId?.trim()) {
-        qb.andWhere('ov.client_id = :filterClientId', {
-          filterClientId: query.clientId.trim(),
-        });
+      const allowed = await this.hierarchy.applyClientHierarchyFilter(
+        qb as any,
+        'ov',
+        user,
+        query.clientId,
+      );
+      if (!allowed) {
+        return {
+          code: HttpStatus.OK,
+          message: 'OCR verifications fetched successfully',
+          data: [],
+          pagination: { total: 0, page, pagePerRecord: limit },
+        };
       }
     } else {
       qb.andWhere('ov.client_id = :clientId', { clientId: user.clientId });
@@ -558,24 +573,46 @@ export class OcrVerificationService {
       failed: number;
     }>
   > {
-    const scopedClientId = isPlatformStaff(user.role)
-      ? clientIdFilter?.trim() || undefined
-      : user.clientId;
+    const empty = {
+      total: 0,
+      draft: 0,
+      inProgress: 0,
+      reportGenerated: 0,
+      failed: 0,
+    };
 
     const baseQb = this.repo.createQueryBuilder('ov');
-    if (scopedClientId) {
-      baseQb.where('ov.client_id = :clientId', { clientId: scopedClientId });
-    }
-
-    const total = await baseQb.getCount();
-
     const rowsQb = this.repo
       .createQueryBuilder('ov')
       .select('ov.status', 'status')
       .addSelect('COUNT(*)', 'count');
-    if (scopedClientId) {
-      rowsQb.where('ov.client_id = :clientId', { clientId: scopedClientId });
+
+    if (isPlatformStaff(user.role)) {
+      const allowedBase = await this.hierarchy.applyClientHierarchyFilter(
+        baseQb as any,
+        'ov',
+        user,
+        clientIdFilter,
+      );
+      const allowedRows = await this.hierarchy.applyClientHierarchyFilter(
+        rowsQb as any,
+        'ov',
+        user,
+        clientIdFilter,
+      );
+      if (!allowedBase || !allowedRows) {
+        return {
+          code: HttpStatus.OK,
+          message: 'OCR verification stats fetched successfully',
+          data: empty,
+        };
+      }
+    } else {
+      baseQb.where('ov.client_id = :clientId', { clientId: user.clientId });
+      rowsQb.where('ov.client_id = :clientId', { clientId: user.clientId });
     }
+
+    const total = await baseQb.getCount();
     const rows = await rowsQb
       .groupBy('ov.status')
       .getRawMany<{ status: OcrVerificationStatus; count: string }>();
@@ -606,6 +643,7 @@ export class OcrVerificationService {
         throw new BadRequestException('Client is required');
       }
       clientId = resolved;
+      await this.hierarchy.assertCanAccessClient(user, clientId);
     } else {
       if (!user.clientId) {
         throw new ForbiddenException('Client context missing');

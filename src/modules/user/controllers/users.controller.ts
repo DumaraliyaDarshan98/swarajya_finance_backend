@@ -15,11 +15,16 @@ import { ListUsersQueryDto } from '../dto/list-users-query.dto';
 import { CreateInternalUserDto } from '../dto/create-internal-user.dto';
 import { CreateClientUserDto } from '../dto/create-client-user.dto';
 import { UpdateInternalUserDto } from '../dto/update-internal-user.dto';
+import { SetReportingPersonsDto } from '../dto/set-reporting-persons.dto';
+import { HierarchyQueryDto } from '../dto/hierarchy-query.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
-import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
+import {
+  RequireAnyModulePermissions,
+  RequirePermissions,
+} from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 
 @Controller('users')
@@ -29,8 +34,43 @@ export class UsersController {
   constructor(private service: UsersService) {}
 
   @Get()
+  @UseGuards(PermissionsGuard)
+  @RequireAnyModulePermissions(
+    { moduleCode: 'INTERNAL_USER_MANAGEMENT', anyOf: ['VIEW', 'LIST'] },
+    { moduleCode: 'USER_MANAGEMENT', anyOf: ['VIEW', 'LIST'] },
+  )
   list(@Query() query: ListUsersQueryDto, @Request() req: any) {
     return this.service.findAll(query, req.user);
+  }
+
+  @Get('hierarchy/tree')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('INTERNAL_USER_MANAGEMENT', 'VIEW', 'LIST')
+  getHierarchyTree(@Query() query: HierarchyQueryDto, @Request() req: any) {
+    return this.service.getHierarchyTree(req.user, {
+      search: query.search,
+      role: query.role,
+      userType: query.userType,
+    });
+  }
+
+  @Get('hierarchy/eligible-managers')
+  @UseGuards(PermissionsGuard)
+  @RequireAnyModulePermissions(
+    { moduleCode: 'INTERNAL_USER_MANAGEMENT', anyOf: ['VIEW', 'LIST', 'ADD', 'EDIT'] },
+    { moduleCode: 'USER_MANAGEMENT', anyOf: ['VIEW', 'LIST', 'ADD', 'EDIT'] },
+    { moduleCode: 'FIELD_AGENT', anyOf: ['VIEW', 'LIST', 'ADD', 'EDIT'] },
+  )
+  listEligibleManagers(
+    @Query() query: HierarchyQueryDto,
+    @Request() req: any,
+  ) {
+    return this.service.listEligibleReportingPersons(req.user, {
+      excludeUserId: query.excludeUserId,
+      forUserId: query.forUserId,
+      search: query.search,
+      limit: query.limit,
+    });
   }
 
   @Post()
@@ -71,6 +111,21 @@ export class UsersController {
     @Request() req: any,
   ) {
     return this.service.updateInternalUser(id, dto, req.user);
+  }
+
+  @Patch(':id/reporting-persons')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('INTERNAL_USER_MANAGEMENT', 'EDIT')
+  setReportingPersons(
+    @Param('id') id: string,
+    @Body() dto: SetReportingPersonsDto,
+    @Request() req: any,
+  ) {
+    return this.service.setUserReportingPersons(
+      id,
+      dto.reportingPersonIds ?? [],
+      req.user,
+    );
   }
 
   @Delete(':id')

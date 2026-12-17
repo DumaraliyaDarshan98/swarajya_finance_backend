@@ -26,6 +26,8 @@ import { VerificationModule } from '../verification/verification.module';
 import { GeoModule } from '../geo/geo.module';
 import { NotificationModule } from '../notification/notification.module';
 import { PhysicalVerificationAutoAssignService } from './services/physical-verification-auto-assign.service';
+import { FieldAgentWorkMapService } from './services/field-agent-work-map.service';
+import { FieldAgentTrackingGateway } from './gateways/field-agent-tracking.gateway';
 
 @Module({
   imports: [
@@ -61,6 +63,8 @@ import { PhysicalVerificationAutoAssignService } from './services/physical-verif
     PhysicalFormTemplateService,
     PhysicalVerificationAutoAssignService,
     PhysicalVerificationMisService,
+    FieldAgentWorkMapService,
+    FieldAgentTrackingGateway,
   ],
   exports: [
     PhysicalVerificationService,
@@ -68,6 +72,8 @@ import { PhysicalVerificationAutoAssignService } from './services/physical-verif
     PhysicalFormTemplateService,
     PhysicalVerificationAutoAssignService,
     PhysicalVerificationMisService,
+    FieldAgentWorkMapService,
+    FieldAgentTrackingGateway,
   ],
 })
 export class PhysicalVerificationModule {}

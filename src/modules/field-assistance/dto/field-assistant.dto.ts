@@ -4,6 +4,7 @@ import {
   IsOptional,
   IsString,
   IsNotEmpty,
+  IsUUID,
   ValidateNested,
   IsEmail,
   Matches,
@@ -346,9 +347,16 @@ export class UpsertFieldAssistantDto {
   @IsString()
   assignCompanyClient?: string;
 
+  /** @deprecated Prefer reportingPersonIds. Kept for backward compatibility. */
   @IsOptional()
   @IsString()
   reportingManager?: string;
+
+  /** Multiple reporting persons (manager user IDs). */
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  reportingPersonIds?: string[];
 
   @IsOptional()
   @IsString()

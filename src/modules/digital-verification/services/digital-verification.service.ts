@@ -19,6 +19,7 @@ import { normalizeDomain } from '../helpers/business-verification.helper';
 import { VerificationEnrichmentService } from '../../verification-enrichment/services/verification-enrichment.service';
 import { NotificationService } from '../../notification/services/notification.service';
 import { User } from '../../user/entities/user.entity';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
 
 type AuthedUser = { sub?: string; role: Role; clientId?: string };
 
@@ -33,6 +34,7 @@ export class DigitalVerificationService {
     private userRepo: Repository<User>,
     private enrichment: VerificationEnrichmentService,
     private notificationService: NotificationService,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
 
   private normalizeOptional(value?: string | null): string | null {
@@ -86,7 +88,11 @@ export class DigitalVerificationService {
     if (!record) {
       throw new NotFoundException('Digital verification not found');
     }
-    if (!isPlatformStaff(user.role) && record.clientId !== user.clientId) {
+    if (isPlatformStaff(user.role)) {
+      await this.hierarchy.assertCanAccessVerificationCase(user, {
+        clientId: record.clientId,
+      });
+    } else if (record.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client verifications');
     }
     return record;
@@ -110,10 +116,19 @@ export class DigitalVerificationService {
 
     if (isPlatformStaff(user.role)) {
       qb.leftJoinAndSelect('dv.client', 'client');
-      if (query.clientId?.trim()) {
-        qb.andWhere('dv.client_id = :filterClientId', {
-          filterClientId: query.clientId.trim(),
-        });
+      const allowed = await this.hierarchy.applyClientHierarchyFilter(
+        qb as any,
+        'dv',
+        user,
+        query.clientId,
+      );
+      if (!allowed) {
+        return {
+          code: HttpStatus.OK,
+          message: 'Digital verifications fetched successfully',
+          data: [],
+          pagination: { total: 0, page, pagePerRecord: limit },
+        };
       }
     } else {
       qb.andWhere('dv.client_id = :clientId', { clientId: user.clientId });
@@ -155,24 +170,46 @@ export class DigitalVerificationService {
       failed: number;
     }>
   > {
-    const scopedClientId = isPlatformStaff(user.role)
-      ? clientIdFilter?.trim() || undefined
-      : user.clientId;
+    const empty = {
+      total: 0,
+      draft: 0,
+      inProgress: 0,
+      reportGenerated: 0,
+      failed: 0,
+    };
 
     const baseQb = this.repo.createQueryBuilder('dv');
-    if (scopedClientId) {
-      baseQb.where('dv.client_id = :clientId', { clientId: scopedClientId });
-    }
-
-    const total = await baseQb.getCount();
-
     const rowsQb = this.repo
       .createQueryBuilder('dv')
       .select('dv.status', 'status')
       .addSelect('COUNT(*)', 'count');
-    if (scopedClientId) {
-      rowsQb.where('dv.client_id = :clientId', { clientId: scopedClientId });
+
+    if (isPlatformStaff(user.role)) {
+      const allowedBase = await this.hierarchy.applyClientHierarchyFilter(
+        baseQb as any,
+        'dv',
+        user,
+        clientIdFilter,
+      );
+      const allowedRows = await this.hierarchy.applyClientHierarchyFilter(
+        rowsQb as any,
+        'dv',
+        user,
+        clientIdFilter,
+      );
+      if (!allowedBase || !allowedRows) {
+        return {
+          code: HttpStatus.OK,
+          message: 'Digital verification stats fetched successfully',
+          data: empty,
+        };
+      }
+    } else {
+      baseQb.where('dv.client_id = :clientId', { clientId: user.clientId });
+      rowsQb.where('dv.client_id = :clientId', { clientId: user.clientId });
     }
+
+    const total = await baseQb.getCount();
     const rows = await rowsQb
       .groupBy('dv.status')
       .getRawMany<{ status: DigitalVerificationStatus; count: string }>();
@@ -204,6 +241,7 @@ export class DigitalVerificationService {
         throw new BadRequestException('Client is required');
       }
       clientId = resolved;
+      await this.hierarchy.assertCanAccessClient(user, clientId);
     } else {
       if (!user.clientId) {
         throw new ForbiddenException('Client context missing');

@@ -51,15 +51,15 @@ export class FieldAssistanceController {
    */
   @Get()
   @RequirePermissions('FIELD_AGENT', 'VIEW', 'LIST')
-  list(@Query() query: ListFieldAssistantsQueryDto) {
-    return this.service.list(query);
+  list(@Query() query: ListFieldAssistantsQueryDto, @Request() req: any) {
+    return this.service.list(query, req.user);
   }
 
   /** Get Field Assistant with all nested details */
   @Get(':id')
   @RequirePermissions('FIELD_AGENT', 'VIEW', 'LIST')
-  getById(@Param('id') id: string) {
-    return this.service.getById(id);
+  getById(@Param('id') id: string, @Request() req: any) {
+    return this.service.getById(id, req.user);
   }
 
   /**

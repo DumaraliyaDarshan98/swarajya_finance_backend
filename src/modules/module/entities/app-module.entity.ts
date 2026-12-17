@@ -18,6 +18,20 @@ export class AppModule {
   @Column({ unique: true })
   code: string;
 
+  /**
+   * Optional parent module code for Role Management tree / sidebar grouping.
+   * Points at another AppModule.code (often an isGroup row).
+   */
+  @Column({ name: 'parent_code', type: 'varchar', length: 100, nullable: true })
+  parentCode: string | null;
+
+  /**
+   * When true, row is a UI grouping node only — not stored in role_permissions
+   * and not used by API guards. Children hold real permissions.
+   */
+  @Column({ name: 'is_group', type: 'boolean', default: false })
+  isGroup: boolean;
+
   @Column({ type: 'text', nullable: true })
   description: string;
 

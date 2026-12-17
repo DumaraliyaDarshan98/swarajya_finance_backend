@@ -4,6 +4,11 @@ MySQL database for Swarajya Finance. Column names are **snake_case** in the data
 
 ## Core identity & access
 
+### `user_reporting_relationships`
+Many-to-many reporting hierarchy edges (`user_id` reports to `reporting_person_id`).
+Supports multiple reporting persons and unlimited practical hierarchy depth.
+Unique on `(user_id, reporting_person_id)`. Cascades on user delete.
+
 ### `users`
 Platform users, client users, and field agents.
 

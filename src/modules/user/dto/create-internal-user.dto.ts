@@ -9,6 +9,7 @@ import {
   Matches,
   ValidateNested,
   IsDateString,
+  IsArray,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Role } from '../../../common/enums/role.enum';
@@ -146,4 +147,10 @@ export class CreateInternalUserDto {
   @IsOptional()
   @IsDateString()
   joiningDate?: string;
+
+  /** Multiple reporting persons (manager user IDs). */
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  reportingPersonIds?: string[];
 }

@@ -25,6 +25,7 @@ import {
 } from '../dto/upsert-physical-verification.dto';
 import { ListPhysicalVerificationQueryDto } from '../dto/list-physical-verification-query.dto';
 import { ListAgentVisitsQueryDto } from '../dto/list-agent-visits-query.dto';
+import { FieldAgentWorkMapQueryDto } from '../dto/field-agent-work-map-query.dto';
 import { AssignFieldAgentDto } from '../dto/assign-field-agent.dto';
 import { SaveFieldAgentSubmissionDto } from '../dto/save-field-agent-submission.dto';
 import { SaveVisitFieldAgentSubmissionDto } from '../dto/save-visit-field-agent-submission.dto';
@@ -36,6 +37,7 @@ import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
+import { FieldAgentWorkMapService } from '../services/field-agent-work-map.service';
 
 type AuthedReq = { user: { role: Role; clientId?: string; sub?: string } };
 type UploadedFileLike = { buffer: Buffer; mimetype?: string; originalname?: string; size?: number };
@@ -51,6 +53,7 @@ export class PhysicalVerificationController {
     private service: PhysicalVerificationService,
     private visitService: PhysicalVerificationVisitService,
     private telephonyService: TelephonyService,
+    private workMapService: FieldAgentWorkMapService,
   ) {}
 
   @Post('extract-preview')
@@ -106,6 +109,13 @@ export class PhysicalVerificationController {
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
   listAgentVisits(@Query() query: ListAgentVisitsQueryDto, @Request() req: AuthedReq) {
     return this.visitService.listAgentVisitsForAdmin(query, req.user);
+  }
+
+  @Get('admin/work-map')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('FIELD_AGENT', 'VIEW', 'LIST')
+  getAgentWorkMap(@Query() query: FieldAgentWorkMapQueryDto, @Request() req: AuthedReq) {
+    return this.workMapService.getWorkMap(query, req.user);
   }
 
   @Get('visits/assigned')

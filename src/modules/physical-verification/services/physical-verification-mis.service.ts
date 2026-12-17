@@ -17,6 +17,7 @@ import { User } from '../../user/entities/user.entity';
 import { Role } from '../../../common/enums/role.enum';
 import { NotificationService } from '../../notification/services/notification.service';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
 
 type AuthedUser = { sub: string; role: string; clientId?: string };
 
@@ -38,6 +39,7 @@ export class PhysicalVerificationMisService {
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
     private readonly notificationService: NotificationService,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
 
   /** Create PENDING MIS when a physical case is closed (REPORT_GENERATED). */
@@ -137,7 +139,11 @@ export class PhysicalVerificationMisService {
   async listForClient(
     clientId: string,
     status?: string,
+    viewer?: AuthedUser,
   ): Promise<APIResponseInterface<any[]>> {
+    if (viewer) {
+      await this.hierarchy.assertCanAccessClient(viewer, clientId);
+    }
     const where: any = { clientId };
     if (status?.trim()) where.status = status.trim().toUpperCase();
     const rows = await this.misRepo.find({

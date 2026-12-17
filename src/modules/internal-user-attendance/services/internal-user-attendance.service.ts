@@ -24,6 +24,7 @@ import {
 } from '../entities/internal-user-attendance.entity';
 import { ListIuAttendanceQueryDto } from '../dto/iu-attendance.dto';
 import { IU_ATTENDANCE_CONFIG } from '../internal-user-attendance.config';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
 
 @Injectable()
 export class InternalUserAttendanceService {
@@ -35,6 +36,7 @@ export class InternalUserAttendanceService {
     private readonly repo: Repository<InternalUserAttendance>,
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
 
   private async loadInternalUser(userId: string): Promise<User> {
@@ -294,6 +296,7 @@ export class InternalUserAttendanceService {
 
   async listAdmin(
     query: ListIuAttendanceQueryDto,
+    viewer?: { sub?: string; role?: string },
   ): Promise<APIResponseInterface<{ items: ReturnType<InternalUserAttendanceService['toView']>[]; total: number; page: number; limit: number }>> {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
@@ -313,6 +316,21 @@ export class InternalUserAttendanceService {
         { q: `%${query.search.trim()}%` },
       );
     }
+
+    if (viewer && !this.hierarchy.isSuperAdmin(viewer)) {
+      const accessible = await this.hierarchy.getAccessibleUserIds(viewer);
+      if (!accessible?.length) {
+        return {
+          code: HttpStatus.OK,
+          message: 'Admin attendance list fetched successfully',
+          data: { items: [], total: 0, page, limit },
+        };
+      }
+      qb.andWhere('a.user_id IN (:...accessibleIds)', {
+        accessibleIds: accessible,
+      });
+    }
+
     const [rows, total] = await qb.getManyAndCount();
     return {
       code: HttpStatus.OK,

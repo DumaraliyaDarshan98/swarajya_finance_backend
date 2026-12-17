@@ -4,28 +4,9 @@ import { Repository } from 'typeorm';
 import { User } from '../../modules/user/entities/user.entity';
 import { Role as RoleEnum } from '../enums/role.enum';
 
-const PLATFORM_FULL = [
-  'DASHBOARD',
-  'CLIENT_MANAGEMENT',
-  'USER_MANAGEMENT',
-  'ROLE_MANAGEMENT',
-  'SETTINGS',
-  'INTERNAL_USER_MANAGEMENT',
-  'VERIFICATION',
-  'FIELD_AGENT',
-  'PORTAL_LIST',
-  'AI_TOOLS',
-  'RCU_TRIGGERS',
-  'FORENSIC_CHECKS',
-  'DEPARTMENTS',
-  'DESIGNATIONS',
-  'PHYSICAL_VERIFICATION_TYPE',
-  'PHYSICAL_VERIFICATION_SUB_CATEGORY',
-  'PHYSICAL_PRODUCT',
-  'TRAINING',
-  'BILLING',
-  'AUDIT_LOG',
-] as const;
+import { ASSIGNABLE_MODULE_CODES } from '../constants/app-module-catalog';
+
+const PLATFORM_FULL = ASSIGNABLE_MODULE_CODES;
 
 const CLIENT_FULL = [
   'DASHBOARD',

@@ -47,4 +47,9 @@ export class ListUsersQueryDto {
   @IsOptional()
   @IsUUID()
   clientId?: string;
+
+  /** Filter users who directly report to this manager. */
+  @IsOptional()
+  @IsUUID()
+  reportingPersonId?: string;
 }
