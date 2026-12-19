@@ -336,6 +336,10 @@ export class UsersService {
         dto.reportingPersonIds,
       );
     }
+    const assignedClients = await this.hierarchy.setAssignedClients(
+      saved.id,
+      dto.assignedClientIds ?? [],
+    );
 
     let roleLabel =
       saved.role === Role.SUPER_ADMIN ? 'Super Admin' : 'Internal User';
@@ -370,6 +374,8 @@ export class UsersService {
         ...safe,
         reportingPersons,
         reportingPersonIds: reportingPersons.map((p) => p.id),
+        assignedClients,
+        assignedClientIds: assignedClients.map((c) => c.id),
       } as any,
     };
   }
@@ -493,6 +499,8 @@ export class UsersService {
     reportingPersons?: HierarchyUserSummary[];
     reportingPersonIds?: string[];
     directReports?: HierarchyUserSummary[];
+    assignedClients?: { id: string; name: string }[];
+    assignedClientIds?: string[];
   }>> {
     const user = await this.repo.findOne({
       where: { id },
@@ -534,6 +542,7 @@ export class UsersService {
     }
     const reportingPersons = await this.hierarchy.getReportingPersons(id);
     const directReports = await this.hierarchy.getDirectReportsSummaries(id);
+    const assignedClients = await this.hierarchy.getAssignedClients(id);
     const { password, resetToken, resetTokenExpiry, ...safe } = user;
     return {
       code: HttpStatus.OK,
@@ -543,6 +552,8 @@ export class UsersService {
         reportingPersons,
         reportingPersonIds: reportingPersons.map((p) => p.id),
         directReports,
+        assignedClients,
+        assignedClientIds: assignedClients.map((c) => c.id),
       },
     };
   }
@@ -779,6 +790,10 @@ export class UsersService {
     } else {
       reportingPersons = await this.hierarchy.getReportingPersons(saved.id);
     }
+    const assignedClients = await this.hierarchy.setAssignedClients(
+      saved.id,
+      dto.assignedClientIds,
+    );
 
     const { password, resetToken, resetTokenExpiry, ...safe } = saved;
     return {
@@ -788,6 +803,8 @@ export class UsersService {
         ...safe,
         reportingPersons,
         reportingPersonIds: reportingPersons.map((p) => p.id),
+        assignedClients,
+        assignedClientIds: assignedClients.map((c) => c.id),
       } as any,
     };
   }

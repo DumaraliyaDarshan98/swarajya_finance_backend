@@ -75,6 +75,7 @@ export class ClientsService {
       bankVendorName: dto.bankVendorName,
       mobileNumber: dto.mobileNumber,
       natureOfServices: dto.natureOfServices,
+      samplerEmail: dto.samplerEmail,
       address: dto.address,
       pinCode: dto.pinCode,
       country: dto.country ?? 'India',
@@ -160,7 +161,7 @@ export class ClientsService {
       !this.hierarchy.isSuperAdmin(user)
     ) {
       const accessibleClientIds =
-        await this.hierarchy.getAccessibleClientIds(user);
+        await this.hierarchy.getPhysicalAccessibleClientIds(user);
       if (!accessibleClientIds?.length) {
         return {
           code: HttpStatus.OK,
@@ -220,7 +221,8 @@ export class ClientsService {
       user.role === Role.INTERNAL_USER &&
       !this.hierarchy.isSuperAdmin(user)
     ) {
-      const accessible = await this.hierarchy.getAccessibleClientIds(user);
+      const accessible =
+        await this.hierarchy.getPhysicalAccessibleClientIds(user);
       if (accessible && !accessible.includes(id)) {
         throw new ForbiddenException(
           'You can only view clients within your reporting hierarchy',

@@ -44,6 +44,19 @@ export class UsersController {
     return this.service.findAll(query, req.user);
   }
 
+  /** Field-agent picker for verification screens (assign agent); always scoped to role FIELD_AGENT. */
+  @Get('field-agent-options')
+  @UseGuards(PermissionsGuard)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequireAnyModulePermissions(
+    { moduleCode: 'VERIFICATION', anyOf: ['VIEW', 'LIST', 'EDIT'] },
+    { moduleCode: 'FIELD_AGENT', anyOf: ['VIEW', 'LIST'] },
+    { moduleCode: 'INTERNAL_USER_MANAGEMENT', anyOf: ['VIEW', 'LIST'] },
+  )
+  listFieldAgentOptions(@Query() query: ListUsersQueryDto, @Request() req: any) {
+    return this.service.findAll({ ...query, role: Role.FIELD_AGENT }, req.user);
+  }
+
   @Get('hierarchy/tree')
   @UseGuards(PermissionsGuard)
   @RequirePermissions('INTERNAL_USER_MANAGEMENT', 'VIEW', 'LIST')

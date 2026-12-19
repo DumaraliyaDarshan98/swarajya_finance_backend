@@ -16,6 +16,7 @@ export type NotificationIcon =
 @Entity('user_notifications')
 @Index(['userId', 'createdAt'])
 @Index(['userId', 'read'])
+@Index('uq_user_notification_dedupe', ['userId', 'dedupeKey'], { unique: true })
 export class UserNotification {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -37,6 +38,10 @@ export class UserNotification {
 
   @Column({ name: 'cta_url', type: 'varchar', length: 500, nullable: true })
   ctaUrl: string | null;
+
+  /** Same key for the same user is stored once (prevents duplicate event notifications). */
+  @Column({ name: 'dedupe_key', type: 'varchar', length: 191, nullable: true })
+  dedupeKey: string | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

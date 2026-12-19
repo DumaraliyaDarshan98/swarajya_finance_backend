@@ -1,4 +1,12 @@
-import { IsIn, IsNumber, IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsIn,
+  IsLatitude,
+  IsLongitude,
+  IsNumber,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 
 export const ATTENDANCE_LOCATION_TYPES = [
@@ -40,6 +48,16 @@ export class CheckOutAttendanceDto {
   @IsString()
   @MaxLength(500)
   locationLabel?: string;
+}
+
+export class PingLocationDto {
+  @Type(() => Number)
+  @IsLatitude()
+  latitude: number;
+
+  @Type(() => Number)
+  @IsLongitude()
+  longitude: number;
 }
 
 export class ListAttendanceQueryDto {

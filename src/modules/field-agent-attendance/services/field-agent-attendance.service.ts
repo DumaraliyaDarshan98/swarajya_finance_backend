@@ -18,6 +18,11 @@ import {
 } from '../entities/field-agent-attendance.entity';
 import { CheckInAttendanceDto, CheckOutAttendanceDto, ListAttendanceQueryDto } from '../dto/attendance.dto';
 import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
+import { istDateString, istHourMinute } from '../../../common/utils/ist-time.util';
+import { PhysicalVerificationVisit } from '../../physical-verification/entities/physical-verification-visit.entity';
+
+/** Agents without an active visit are checked out automatically from this IST hour. */
+export const AUTO_CHECKOUT_HOUR_IST = 19;
 
 export const ATTENDANCE_UPLOAD_DIR = join(process.cwd(), 'uploads', 'field-agent-attendance');
 
@@ -39,13 +44,12 @@ export class FieldAgentAttendanceService {
     @InjectRepository(FieldAssistant)
     private readonly fieldAssistantRepo: Repository<FieldAssistant>,
     private readonly hierarchy: ReportingHierarchyService,
+    @InjectRepository(PhysicalVerificationVisit)
+    private readonly visitRepo: Repository<PhysicalVerificationVisit>,
   ) {}
 
   private todayDateString(date = new Date()): string {
-    const yyyy = date.getFullYear();
-    const mm = String(date.getMonth() + 1).padStart(2, '0');
-    const dd = String(date.getDate()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
+    return istDateString(date);
   }
 
   private formatAddress(parts: Array<string | null | undefined>): string | null {
@@ -195,6 +199,13 @@ export class FieldAgentAttendanceService {
       ).toFixed(6)})`;
     }
 
+    // Device coordinates are stored whenever the browser shared them, whatever location was chosen.
+    const hasCoords =
+      dto.latitude != null &&
+      dto.longitude != null &&
+      Number.isFinite(Number(dto.latitude)) &&
+      Number.isFinite(Number(dto.longitude));
+    const now = new Date();
     const entity = this.repo.create({
       fieldAgentUserId: userId,
       fieldAssistantId: fa.id,
@@ -203,22 +214,28 @@ export class FieldAgentAttendanceService {
       attendanceDate: today,
       locationType: dto.locationType as AttendanceLocationType,
       locationLabel,
-      latitude:
-        dto.locationType === 'CURRENT_LOCATION' && dto.latitude != null
-          ? String(dto.latitude)
-          : null,
-      longitude:
-        dto.locationType === 'CURRENT_LOCATION' && dto.longitude != null
-          ? String(dto.longitude)
-          : null,
+      latitude: hasCoords ? String(dto.latitude) : null,
+      longitude: hasCoords ? String(dto.longitude) : null,
+      lastLatitude: hasCoords ? String(dto.latitude) : null,
+      lastLongitude: hasCoords ? String(dto.longitude) : null,
+      lastLocationAt: hasCoords ? now : null,
       selfieUrl: selfie.url,
       selfieFileName: selfie.fileName,
-      checkInAt: new Date(),
+      checkInAt: now,
       checkOutAt: null,
       status: 'Present',
     });
 
-    const saved = await this.repo.save(entity);
+    let saved: FieldAgentAttendance;
+    try {
+      saved = await this.repo.save(entity);
+    } catch (err) {
+      // Unique (agent, date): a parallel check-in already created today's row.
+      if (/duplicate/i.test(String((err as Error)?.message))) {
+        throw new ConflictException('Attendance already marked for today');
+      }
+      throw err;
+    }
     return {
       code: HttpStatus.CREATED,
       message: 'Attendance marked successfully',
@@ -250,19 +267,108 @@ export class FieldAgentAttendanceService {
       throw new BadRequestException('Invalid check-out coordinates');
     }
 
-    record.checkOutAt = new Date();
-    record.checkOutLatitude = String(lat);
-    record.checkOutLongitude = String(lng);
-    record.checkOutLocationLabel =
-      dto.locationLabel?.trim() ||
-      `Current Location (${lat.toFixed(6)}, ${lng.toFixed(6)})`;
-
-    const saved = await this.repo.save(record);
+    const label =
+      dto.locationLabel?.trim() || `Current Location (${lat.toFixed(6)}, ${lng.toFixed(6)})`;
+    const now = new Date();
+    // Atomic so a manual check-out racing the 7 PM job cannot produce two check-outs.
+    const result = await this.repo
+      .createQueryBuilder()
+      .update(FieldAgentAttendance)
+      .set({
+        checkOutAt: now,
+        checkOutLatitude: String(lat),
+        checkOutLongitude: String(lng),
+        checkOutLocationLabel: label,
+        checkOutSource: 'MANUAL',
+        lastLatitude: String(lat),
+        lastLongitude: String(lng),
+        lastLocationAt: now,
+      })
+      .where('id = :id AND check_out_at IS NULL', { id: record.id })
+      .execute();
+    if (!result.affected) {
+      throw new ConflictException('Already checked out for today');
+    }
+    const saved = (await this.repo.findOne({ where: { id: record.id } })) ?? record;
     return {
       code: HttpStatus.OK,
       message: 'Checked out successfully',
       data: saved,
     };
+  }
+
+  /** Latest known device location for today's open attendance (used for the 7 PM auto check-out). */
+  async pingLocation(
+    userId: string,
+    dto: { latitude: number; longitude: number },
+  ): Promise<APIResponseInterface<{ updated: boolean }>> {
+    const lat = Number(dto.latitude);
+    const lng = Number(dto.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      throw new BadRequestException('Invalid coordinates');
+    }
+    const result = await this.repo
+      .createQueryBuilder()
+      .update(FieldAgentAttendance)
+      .set({ lastLatitude: String(lat), lastLongitude: String(lng), lastLocationAt: new Date() })
+      .where('field_agent_user_id = :userId AND attendance_date = :today AND check_out_at IS NULL', {
+        userId,
+        today: this.todayDateString(),
+      })
+      .execute();
+    return {
+      code: HttpStatus.OK,
+      message: result.affected ? 'Location updated' : 'No open attendance for today',
+      data: { updated: !!result.affected },
+    };
+  }
+
+  /**
+   * From 7 PM IST, check out every agent still checked in today who has no active visit
+   * (no visit in AGENT_DRAFT, i.e. trip started / form in progress). Uses the last known location,
+   * falling back to the check-in coordinates. Idempotent: rows already checked out are skipped.
+   */
+  async runAutoCheckout(now = new Date()): Promise<{ checkedOut: number; keptActive: number }> {
+    if (istHourMinute(now).hour < AUTO_CHECKOUT_HOUR_IST) return { checkedOut: 0, keptActive: 0 };
+    const open = await this.repo
+      .createQueryBuilder('a')
+      .where('a.attendance_date = :today', { today: this.todayDateString(now) })
+      .andWhere('a.check_out_at IS NULL')
+      .getMany();
+    if (!open.length) return { checkedOut: 0, keptActive: 0 };
+
+    const activeRows = await this.visitRepo
+      .createQueryBuilder('v')
+      .select('DISTINCT v.assigned_field_agent_user_id', 'agentId')
+      .where('v.assigned_field_agent_user_id IN (:...ids)', { ids: open.map((r) => r.fieldAgentUserId) })
+      .andWhere(`v.status = 'AGENT_DRAFT'`)
+      .getRawMany<{ agentId: string }>();
+    const active = new Set(activeRows.map((r) => r.agentId));
+
+    let checkedOut = 0;
+    for (const row of open) {
+      if (active.has(row.fieldAgentUserId)) continue;
+      const lat = row.lastLatitude ?? row.latitude ?? null;
+      const lng = row.lastLongitude ?? row.longitude ?? null;
+      const label =
+        lat && lng
+          ? `Auto check-out at 7 PM (last location ${Number(lat).toFixed(6)}, ${Number(lng).toFixed(6)})`
+          : 'Auto check-out at 7 PM (location unavailable)';
+      const result = await this.repo
+        .createQueryBuilder()
+        .update(FieldAgentAttendance)
+        .set({
+          checkOutAt: now,
+          checkOutLatitude: lat,
+          checkOutLongitude: lng,
+          checkOutLocationLabel: label,
+          checkOutSource: 'AUTO_7PM',
+        })
+        .where('id = :id AND check_out_at IS NULL', { id: row.id })
+        .execute();
+      checkedOut += result.affected ?? 0;
+    }
+    return { checkedOut, keptActive: active.size };
   }
 
   async listMine(

@@ -19,6 +19,9 @@ import { PhysicalVerificationService } from '../services/physical-verification.s
 import { PhysicalVerificationVisitService } from '../services/physical-verification-visit.service';
 import { TelephonyService } from '../../telephony/telephony.service';
 import {
+  CompletePhysicalVerificationDto,
+  ReviewPhysicalDocumentDto,
+  SetPhysicalFinalStatusDto,
   UpdatePhysicalCaseStatusDto,
   UpdatePhysicalPriorityDto,
   UpsertPhysicalVerificationDto,
@@ -35,7 +38,10 @@ import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
-import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
+import {
+  RequireAnyModulePermissions,
+  RequirePermissions,
+} from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 import { FieldAgentWorkMapService } from '../services/field-agent-work-map.service';
 
@@ -105,8 +111,17 @@ export class PhysicalVerificationController {
     return this.service.stats(req.user, clientId);
   }
 
+  /** Team leader / sampler overview: client-, sampler- and agent-wise counts in the viewer's hierarchy. */
+  @Get('team-overview')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('VERIFICATION', 'VIEW', 'LIST')
+  teamOverview(@Request() req: AuthedReq) {
+    return this.service.teamOverview(req.user);
+  }
+
   @Get('admin/agent-visits')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequireAnyModulePermissions({ moduleCode: 'FIELD_AGENT' }, { moduleCode: 'VERIFICATION' })
   listAgentVisits(@Query() query: ListAgentVisitsQueryDto, @Request() req: AuthedReq) {
     return this.visitService.listAgentVisitsForAdmin(query, req.user);
   }
@@ -141,6 +156,7 @@ export class PhysicalVerificationController {
 
   @Post('visits/:visitId/assign-agent')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_ASSIGNMENT', 'EDIT')
   assignVisitAgent(
     @Param('visitId') visitId: string,
     @Body() dto: AssignFieldAgentDto,
@@ -210,6 +226,7 @@ export class PhysicalVerificationController {
 
   @Post('visits/:visitId/re-auto-assign')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_ASSIGNMENT', 'EDIT')
   reAutoAssignVisit(
     @Param('visitId') visitId: string,
     @Request() req: AuthedReq,
@@ -243,6 +260,7 @@ export class PhysicalVerificationController {
 
   @Post('visits/:visitId/approve')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_CASE_REVIEW', 'EDIT')
   approveVisit(
     @Param('visitId') visitId: string,
     @Body() dto: AdminReviewNoteDto,
@@ -253,6 +271,7 @@ export class PhysicalVerificationController {
 
   @Post('visits/:visitId/reject')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_CASE_REVIEW', 'EDIT')
   rejectVisit(
     @Param('visitId') visitId: string,
     @Body() dto: RejectPhysicalVerificationDto,
@@ -273,6 +292,7 @@ export class PhysicalVerificationController {
 
   @Get(':id/logs')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('VERIFICATION', 'VIEW', 'LIST')
   getLogs(@Param('id') id: string, @Request() req: AuthedReq) {
     return this.service.getLogs(id, req.user);
   }
@@ -301,6 +321,7 @@ export class PhysicalVerificationController {
 
   @Patch(':id/priority')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('VERIFICATION', 'EDIT')
   updatePriority(
     @Param('id') id: string,
     @Body() dto: UpdatePhysicalPriorityDto,
@@ -311,12 +332,25 @@ export class PhysicalVerificationController {
 
   @Patch(':id/case-status')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('VERIFICATION', 'EDIT')
   updateCaseStatus(
     @Param('id') id: string,
     @Body() dto: UpdatePhysicalCaseStatusDto,
     @Request() req: AuthedReq,
   ) {
     return this.service.updateCaseStatus(id, dto, req.user);
+  }
+
+  @Patch(':id/documents/:index/review')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_DOCUMENT_REVIEW', 'EDIT')
+  reviewDocument(
+    @Param('id') id: string,
+    @Param('index') index: string,
+    @Body() dto: ReviewPhysicalDocumentDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.reviewDocument(id, Number(index), dto, req.user);
   }
 
   @Post(':id/submit-and-assign')
@@ -328,6 +362,7 @@ export class PhysicalVerificationController {
 
   @Post(':id/re-auto-assign')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_ASSIGNMENT', 'EDIT')
   reAutoAssignParent(@Param('id') id: string, @Request() req: AuthedReq) {
     return this.service.reAutoAssignParent(id, req.user);
   }
@@ -341,6 +376,7 @@ export class PhysicalVerificationController {
 
   @Post(':id/assign-agent')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_ASSIGNMENT', 'EDIT')
   assignAgent(
     @Param('id') id: string,
     @Body() dto: AssignFieldAgentDto,
@@ -401,6 +437,7 @@ export class PhysicalVerificationController {
 
   @Post(':id/approve')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_CASE_REVIEW', 'EDIT')
   approve(
     @Param('id') id: string,
     @Body() dto: AdminReviewNoteDto,
@@ -411,6 +448,7 @@ export class PhysicalVerificationController {
 
   @Post(':id/reject')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_CASE_REVIEW', 'EDIT')
   reject(
     @Param('id') id: string,
     @Body() dto: RejectPhysicalVerificationDto,
@@ -421,8 +459,24 @@ export class PhysicalVerificationController {
 
   @Post(':id/complete')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
-  complete(@Param('id') id: string, @Request() req: AuthedReq) {
-    return this.service.complete(id, req.user);
+  @RequirePermissions('PV_FINAL_REPORT', 'EDIT')
+  complete(
+    @Param('id') id: string,
+    @Body() dto: CompletePhysicalVerificationDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.complete(id, req.user, dto);
+  }
+
+  @Patch(':id/final-status')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_FINAL_REPORT', 'EDIT')
+  setFinalStatus(
+    @Param('id') id: string,
+    @Body() dto: SetPhysicalFinalStatusDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.setFinalStatus(id, dto, req.user);
   }
 
   @Post(':id/recall')

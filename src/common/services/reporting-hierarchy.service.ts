@@ -10,6 +10,7 @@ import { In, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { User } from '../../modules/user/entities/user.entity';
 import { UserReportingRelationship } from '../../modules/user/entities/user-reporting-relationship.entity';
+import { UserAssignedClient } from '../../modules/user/entities/user-assigned-client.entity';
 import { Client } from '../../modules/client/entities/client.entity';
 import { FieldAssistant } from '../../modules/field-assistance/entities/field-assistant.entity';
 import { Role } from '../enums/role.enum';
@@ -55,6 +56,8 @@ export class ReportingHierarchyService {
     private readonly clientRepo: Repository<Client>,
     @InjectRepository(FieldAssistant)
     private readonly faRepo: Repository<FieldAssistant>,
+    @InjectRepository(UserAssignedClient)
+    private readonly assignedClientRepo: Repository<UserAssignedClient>,
   ) {}
 
   isSuperAdmin(viewer: HierarchyViewer | string | undefined | null): boolean {
@@ -112,7 +115,7 @@ export class ReportingHierarchyService {
       return { unrestricted: true };
     }
     const [clientIds, userIds] = await Promise.all([
-      this.getAccessibleClientIds(viewer),
+      this.getPhysicalAccessibleClientIds(viewer),
       this.getAccessibleUserIds(viewer),
     ]);
     return {
@@ -141,6 +144,27 @@ export class ReportingHierarchyService {
     if (!ok) {
       throw new ForbiddenException(
         'You can only access clients within your reporting hierarchy',
+      );
+    }
+  }
+
+  /** Client is within the viewer's physical scope (hierarchy + assigned clients). */
+  async assertCanAccessPhysicalClient(
+    viewer: HierarchyViewer,
+    clientId: string | null | undefined,
+  ): Promise<void> {
+    if (this.isSuperAdmin(viewer)) {
+      if (!clientId) throw new BadRequestException('Client is required');
+      const exists = await this.clientRepo.exist({ where: { id: clientId } });
+      if (!exists) throw new NotFoundException('Client not found');
+      return;
+    }
+    const clientIds = clientId
+      ? await this.getPhysicalAccessibleClientIds(viewer)
+      : [];
+    if (!clientId || !clientIds?.includes(clientId)) {
+      throw new ForbiddenException(
+        'You can only create physical verifications for clients assigned to you or your team',
       );
     }
   }
@@ -611,6 +635,93 @@ export class ReportingHierarchyService {
     return [...clientIds];
   }
 
+  /**
+   * Hierarchy clients plus clients explicitly assigned to the viewer or any
+   * subordinate (user_assigned_clients). Used for physical verification scope.
+   */
+  async getPhysicalAccessibleClientIds(
+    viewer: HierarchyViewer,
+  ): Promise<string[] | null> {
+    if (this.isSuperAdmin(viewer)) return null;
+    const [hierarchyClientIds, accessibleUserIds] = await Promise.all([
+      this.getAccessibleClientIds(viewer),
+      this.getAccessibleUserIds(viewer),
+    ]);
+    const assigned = await this.getAssignedClientIdsForUsers(
+      accessibleUserIds ?? [],
+    );
+    return [...new Set([...(hierarchyClientIds ?? []), ...assigned])];
+  }
+
+  async getAssignedClientIdsForUsers(userIds: string[]): Promise<string[]> {
+    if (!userIds.length) return [];
+    const rows = await this.assignedClientRepo
+      .createQueryBuilder('uac')
+      .innerJoin('uac.client', 'c')
+      .select(['uac.clientId'])
+      .where('uac.user_id IN (:...userIds)', { userIds })
+      .andWhere('c.deleted_at IS NULL')
+      .getMany();
+    return [...new Set(rows.map((r) => r.clientId))];
+  }
+
+  async getAssignedClients(
+    userId: string,
+  ): Promise<{ id: string; name: string }[]> {
+    const rows = await this.assignedClientRepo.find({
+      where: { userId },
+      relations: ['client'],
+    });
+    return rows
+      .filter((r) => r.client && !r.client.deletedAt)
+      .map((r) => ({
+        id: r.client.id,
+        name: r.client.bankVendorName || r.client.companyName || r.client.id,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Replace assigned clients for a user. Pass [] to clear; null/undefined leaves unchanged. */
+  async setAssignedClients(
+    userId: string,
+    clientIds: string[] | null | undefined,
+  ): Promise<{ id: string; name: string }[]> {
+    if (clientIds == null) return this.getAssignedClients(userId);
+
+    const unique = [
+      ...new Set(
+        clientIds.map((id) => (id ?? '').trim()).filter((id) => id.length > 0),
+      ),
+    ];
+    if (unique.length) {
+      const found = await this.clientRepo
+        .createQueryBuilder('c')
+        .select(['c.id'])
+        .where('c.id IN (:...ids)', { ids: unique })
+        .andWhere('c.deleted_at IS NULL')
+        .getMany();
+      if (found.length !== unique.length) {
+        throw new BadRequestException(
+          'One or more assigned clients were not found',
+        );
+      }
+    }
+
+    await this.assignedClientRepo.delete({ userId });
+    if (unique.length) {
+      await this.assignedClientRepo.save(
+        unique.map((clientId) =>
+          this.assignedClientRepo.create({
+            id: randomUUID(),
+            userId,
+            clientId,
+          }),
+        ),
+      );
+    }
+    return this.getAssignedClients(userId);
+  }
+
   async getHierarchyTree(
     viewer: HierarchyViewer,
     filters?: {
@@ -753,6 +864,27 @@ export class ReportingHierarchyService {
         ]);
       } else {
         map.set(u.id, []);
+      }
+    }
+
+    if (users.length) {
+      const assignedRows = await this.assignedClientRepo.find({
+        where: { userId: In(users.map((u) => u.id)) },
+        relations: ['client'],
+      });
+      for (const row of assignedRows) {
+        if (!row.client || row.client.deletedAt) continue;
+        const list = map.get(row.userId) ?? [];
+        if (!list.some((c) => c.id === row.client.id)) {
+          list.push({
+            id: row.client.id,
+            name:
+              row.client.bankVendorName ||
+              row.client.companyName ||
+              row.client.id,
+          });
+        }
+        map.set(row.userId, list);
       }
     }
 

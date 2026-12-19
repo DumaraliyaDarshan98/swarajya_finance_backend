@@ -8,13 +8,22 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { UserAssignedClient } from '../../user/entities/user-assigned-client.entity';
 import { join, extname } from 'path';
 import { randomUUID } from 'crypto';
-import { PhysicalVerification } from '../entities/physical-verification.entity';
+import {
+  PhysicalVerification,
+  PhysicalVerificationMode,
+  modeNeedsAddress,
+  modeNeedsDocuments,
+} from '../entities/physical-verification.entity';
 import { PhysicalLog, PhysicalLogAction } from '../entities/physical-log.entity';
 import {
+  CompletePhysicalVerificationDto,
+  ReviewPhysicalDocumentDto,
+  SetPhysicalFinalStatusDto,
   UpdatePhysicalCaseStatusDto,
   UpdatePhysicalPriorityDto,
   UpsertPhysicalVerificationDto,
@@ -47,6 +56,17 @@ import { OcrService } from '../../verification/services/ocr.service';
 import { PhysicalVerificationAutoAssignService } from './physical-verification-auto-assign.service';
 import { PhysicalVerificationMisService } from './physical-verification-mis.service';
 import { mapOcrToPhysicalForm } from '../helpers/map-ocr-to-physical-form.helper';
+import { partyAddresses, syncLegacyAddressFields } from '../helpers/party-addresses.helper';
+import { isAutoAssignEligible } from '../helpers/visit-workflow.helper';
+import type { PhysicalPartyRole } from '../interfaces/physical-verification.interface';
+import {
+  bucketNeedsFieldMode,
+  bucketStatuses,
+  countBuckets,
+  type PhysicalBucketKey,
+} from '../helpers/physical-buckets.helper';
+import { PhysicalNotifyService } from './physical-notify.service';
+import { PermissionsService } from '../../../common/services/permissions.service';
 
 type AuthedUser = { role: Role; clientId?: string; sub?: string };
 
@@ -107,7 +127,6 @@ const normalizeAddress = (
   const buildingName = block.buildingName?.trim() || '';
   return {
     ...base,
-    ...block,
     flatPlotNo,
     buildingName,
     landmark: block.landmark ?? '',
@@ -140,7 +159,37 @@ export class PhysicalVerificationService {
     @Inject(forwardRef(() => PhysicalVerificationMisService))
     private misService: PhysicalVerificationMisService,
     private readonly hierarchy: ReportingHierarchyService,
+    private readonly notify: PhysicalNotifyService,
+    private readonly permissions: PermissionsService,
   ) {}
+
+  /**
+   * Drafts belong to whoever created them: staff (other than Super Admin) only see a draft
+   * they or their subordinates created. Returns false when the viewer can see no drafts at all.
+   */
+  private async applyDraftVisibility(
+    qb: { andWhere: (sql: string, params?: Record<string, unknown>) => unknown },
+    user: AuthedUser,
+  ): Promise<void> {
+    if (!isPlatformStaff(user.role) || this.hierarchy.isSuperAdmin(user)) return;
+    const ids = (await this.hierarchy.getAccessibleUserIds(user as any)) ?? [];
+    if (!ids.length) {
+      qb.andWhere(`pv.status <> 'DRAFT'`);
+      return;
+    }
+    qb.andWhere(`(pv.status <> 'DRAFT' OR pv.created_by_user_id IN (:...draftOwnerIds))`, {
+      draftOwnerIds: ids,
+    });
+  }
+
+  private async assertDraftVisible(record: PhysicalVerification, user: AuthedUser): Promise<void> {
+    if (record.status !== 'DRAFT') return;
+    if (!isPlatformStaff(user.role) || this.hierarchy.isSuperAdmin(user)) return;
+    const ids = (await this.hierarchy.getAccessibleUserIds(user as any)) ?? [];
+    if (!record.createdByUserId || !ids.includes(record.createdByUserId)) {
+      throw new NotFoundException('Physical verification not found');
+    }
+  }
 
   private normalizeOptional(value?: string | null): string | null {
     if (value == null) return null;
@@ -150,16 +199,37 @@ export class PhysicalVerificationService {
 
   private mergeParty(
     base: PhysicalPartyDetails | null | undefined,
-    dto?: Partial<PhysicalPartyDetails>,
+    dto: Partial<PhysicalPartyDetails> | undefined,
+    role: PhysicalPartyRole,
   ): PhysicalPartyDetails {
     const current = base ?? emptyParty();
     if (!dto) {
-      return {
-        ...current,
-        residential: normalizeAddress(current.residential),
-        office: normalizeAddress(current.office),
-      };
+      return syncLegacyAddressFields(
+        {
+          ...current,
+          residential: normalizeAddress(current.residential),
+          office: normalizeAddress(current.office),
+        },
+        role,
+        normalizeAddress,
+      );
     }
+    const merged = this.mergePartyFields(current, dto);
+    // Callers that still send only residential / office (OCR import, older clients) replace the list.
+    const sentLegacyOnly =
+      dto.addresses === undefined &&
+      (dto.residential !== undefined ||
+        dto.office !== undefined ||
+        dto.hasResidentialAddress !== undefined ||
+        dto.hasOfficeAddress !== undefined);
+    if (sentLegacyOnly) delete merged.addresses;
+    return syncLegacyAddressFields(merged, role, normalizeAddress);
+  }
+
+  private mergePartyFields(
+    current: PhysicalPartyDetails,
+    dto: Partial<PhysicalPartyDetails>,
+  ): PhysicalPartyDetails {
     const primaryMobile =
       this.normalizeOptional(dto.primaryMobile) ??
       this.normalizeOptional(dto.mobile) ??
@@ -260,15 +330,48 @@ export class PhysicalVerificationService {
       product: product ?? '',
     } as Partial<PhysicalPartyDetails>;
 
-    const applicant = this.mergeParty(existing?.applicant, applicantDto);
+    const verificationMode: PhysicalVerificationMode =
+      dto.verificationMode ?? existing?.verificationMode ?? 'FIELD_AND_DOCUMENT';
+    const needsAddress = modeNeedsAddress(verificationMode);
+    const needsDocuments = modeNeedsDocuments(verificationMode);
+    const stripAddresses = (party: PhysicalPartyDetails): PhysicalPartyDetails =>
+      needsAddress
+        ? party
+        : {
+            ...party,
+            hasResidentialAddress: false,
+            hasOfficeAddress: false,
+            residential: emptyParty().residential,
+            office: emptyParty().office,
+            addresses: [],
+          };
+
+    const applicant = this.mergeParty(existing?.applicant, applicantDto, 'APPLICANT');
     const coApplicant = dto.hasCoApplicant
-      ? this.mergeParty(existing?.coApplicant ?? emptyParty(), {
-          ...(dto.coApplicant as any),
-          // Request number & product are shared once at case level.
-          agreementNumber: '',
-          product: '',
-        })
+      ? this.mergeParty(
+          existing?.coApplicant ?? emptyParty(),
+          {
+            ...(dto.coApplicant as any),
+            // Request number & product are shared once at case level.
+            agreementNumber: '',
+            product: '',
+          },
+          'CO_APPLICANT',
+        )
       : emptyParty();
+
+    const validKeys = new Set<string>();
+    if (needsAddress) {
+      for (const a of partyAddresses(applicant, 'APPLICANT')) validKeys.add(a.key);
+      if (dto.hasCoApplicant) {
+        for (const a of partyAddresses(coApplicant, 'CO_APPLICANT')) validKeys.add(a.key);
+      }
+    }
+    // Remarks / documents bound to a removed address fall back to case level.
+    const keepKey = (key?: string | null) => {
+      const k = (key ?? '').trim();
+      return k && validKeys.has(k) ? k : null;
+    };
 
     const selections = Array.isArray(dto.verificationSelections)
       ? dto.verificationSelections
@@ -298,19 +401,24 @@ export class PhysicalVerificationService {
             ]
           : existing?.verificationSelections ?? null,
       fiType: this.normalizeOptional(fiType),
-      applicant,
+      verificationMode,
+      applicant: stripAddresses(applicant),
       hasCoApplicant: !!dto.hasCoApplicant,
-      coApplicant: dto.hasCoApplicant ? coApplicant : emptyParty(),
+      coApplicant: dto.hasCoApplicant ? stripAddresses(coApplicant) : emptyParty(),
       completeRemarks: (() => {
         if (Array.isArray(dto.completeRemarks)) {
           return dto.completeRemarks
             .map((r) => ({
               title: (r.title ?? '').trim(),
               remark: (r.remark ?? '').trim(),
+              addressKey: keepKey(r.addressKey),
             }))
             .filter((r) => r.title || r.remark);
         }
-        return existing?.completeRemarks ?? null;
+        return (existing?.completeRemarks ?? []).map((r) => ({
+          ...r,
+          addressKey: keepKey(r.addressKey),
+        }));
       })(),
       completeRemark: (() => {
         if (Array.isArray(dto.completeRemarks)) {
@@ -327,14 +435,74 @@ export class PhysicalVerificationService {
         }
         return this.normalizeOptional(dto.completeRemark) ?? existing?.completeRemark ?? null;
       })(),
-      documentTypeVerifications: (dto.documentTypeVerifications ??
-        existing?.documentTypeVerifications ??
-        []) as DocumentTypeVerification[],
+      // Field-only cases keep just the documents attached to an address.
+      documentTypeVerifications: (dto.documentTypeVerifications
+        ? this.carryDocumentReviews(
+            dto.documentTypeVerifications as DocumentTypeVerification[],
+            existing?.documentTypeVerifications ?? [],
+          )
+        : existing?.documentTypeVerifications ?? []
+      )
+        .map((d) => ({ ...d, addressKey: keepKey(d.addressKey) }))
+        .filter((d) => needsDocuments || !!d.addressKey) as DocumentTypeVerification[],
       // Priority only changes when Super Admin sends it explicitly.
       priority: dto.priority ?? existing?.priority ?? 'MEDIUM',
       product,
       agreementNumber: requestNumber,
     };
+  }
+
+  /** Keep an existing review only when the same document (type + key + file) is resent unchanged. */
+  private carryDocumentReviews(
+    incoming: DocumentTypeVerification[],
+    existing: DocumentTypeVerification[],
+  ): DocumentTypeVerification[] {
+    const sig = (d: DocumentTypeVerification) =>
+      [d.documentType, d.documentPrimaryKey, d.fileUrl ?? ''].map((v) => (v ?? '').trim()).join('|');
+    const reviewed = new Map(existing.filter((d) => d.reviewStatus).map((d) => [sig(d), d]));
+    return incoming.map((d) => {
+      const prev = reviewed.get(sig(d));
+      const base: DocumentTypeVerification = {
+        documentType: d.documentType ?? '',
+        documentPrimaryKey: d.documentPrimaryKey ?? '',
+        remark: d.remark ?? '',
+        fileName: d.fileName ?? '',
+        fileUrl: d.fileUrl,
+        addressKey: d.addressKey ?? null,
+      };
+      if (!prev) return base;
+      return {
+        ...base,
+        reviewStatus: prev.reviewStatus,
+        reviewNote: prev.reviewNote ?? null,
+        reviewedByUserId: prev.reviewedByUserId ?? null,
+        reviewedByName: prev.reviewedByName ?? null,
+        reviewedAt: prev.reviewedAt ?? null,
+      };
+    });
+  }
+
+  private hasDocumentContent(d: DocumentTypeVerification | null | undefined): boolean {
+    return !!(d?.documentType?.trim() || d?.fileUrl?.trim() || d?.fileName?.trim());
+  }
+
+  /** Throws unless every document on a document-mode case has been approved. */
+  private assertDocumentsApproved(record: PhysicalVerification): void {
+    if (!modeNeedsDocuments(record.verificationMode)) return;
+    const docs = (record.documentTypeVerifications ?? []).filter((d) => this.hasDocumentContent(d));
+    if (!docs.length) return;
+    const rejected = docs.filter((d) => d.reviewStatus === 'REJECTED').length;
+    const pending = docs.filter((d) => d.reviewStatus !== 'APPROVED' && d.reviewStatus !== 'REJECTED').length;
+    if (rejected) {
+      throw new BadRequestException(
+        `${rejected} document(s) are rejected. Ask the client to correct them or set the case to Revisit.`,
+      );
+    }
+    if (pending) {
+      throw new BadRequestException(
+        `${pending} document(s) still need approval before the report can be generated.`,
+      );
+    }
   }
 
   private async findOwned(id: string, user: AuthedUser): Promise<PhysicalVerification> {
@@ -375,6 +543,7 @@ export class PhysicalVerificationService {
           ...visits.map((v) => v.assignedFieldAgentUserId),
         ],
       });
+      await this.assertDraftVisible(record, user);
     } else if (record.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client verifications');
     }
@@ -451,8 +620,13 @@ export class PhysicalVerificationService {
           pagination: { total: 0, page, pagePerRecord: limit },
         };
       }
+      await this.applyDraftVisibility(qb, user);
     } else {
       qb.andWhere('pv.client_id = :clientId', { clientId: user.clientId });
+    }
+
+    if (query.bucket) {
+      this.applyBucket(qb, query.bucket);
     }
 
     if (query.search?.trim()) {
@@ -486,6 +660,16 @@ export class PhysicalVerificationService {
     };
   }
 
+  private applyBucket(
+    qb: { andWhere: (sql: string, params?: Record<string, unknown>) => unknown },
+    bucket: PhysicalBucketKey,
+  ): void {
+    qb.andWhere('pv.status IN (:...bucketStatuses)', { bucketStatuses: bucketStatuses(bucket) });
+    if (bucketNeedsFieldMode(bucket)) {
+      qb.andWhere(`pv.verification_mode <> 'DOCUMENT'`);
+    }
+  }
+
   private async assertFieldAgentEditable(record: PhysicalVerification): Promise<void> {
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('This verification case is completed');
@@ -495,8 +679,8 @@ export class PhysicalVerificationService {
     }
   }
 
-  private async findRecordForAdminEdit(id: string): Promise<PhysicalVerification> {
-    const record = await this.repo.findOne({ where: { id } });
+  private async findRecordForAdminEdit(id: string, user: AuthedUser): Promise<PhysicalVerification> {
+    const record = await this.findOwned(id, user);
     if (!record) throw new NotFoundException('Physical verification not found');
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('This verification case is completed');
@@ -553,11 +737,13 @@ export class PhysicalVerificationService {
       rejected: number;
       reportGenerated: number;
       failed: number;
+      buckets: Record<PhysicalBucketKey, number>;
     }>
   > {
     const qb = this.repo
       .createQueryBuilder('pv')
       .select('pv.status', 'status')
+      .addSelect('pv.verification_mode', 'mode')
       .addSelect('COUNT(*)', 'count');
 
     if (user.role === Role.FIELD_AGENT) {
@@ -595,18 +781,23 @@ export class PhysicalVerificationService {
             rejected: 0,
             reportGenerated: 0,
             failed: 0,
+            buckets: countBuckets([]),
           },
         };
       }
+      await this.applyDraftVisibility(qb, user);
     } else {
       qb.where('pv.client_id = :clientId', { clientId: user.clientId });
     }
 
-    const rows = await qb
+    const rawRows = await qb
       .groupBy('pv.status')
-      .getRawMany<{ status: PhysicalVerificationStatus; count: string }>();
+      .addGroupBy('pv.verification_mode')
+      .getRawMany<{ status: PhysicalVerificationStatus; mode: string | null; count: string }>();
+    const rows = rawRows.map((r) => ({ ...r, count: Number(r.count) || 0 }));
 
-    const byStatus = new Map(rows.map((r) => [r.status, Number(r.count) || 0]));
+    const byStatus = new Map<PhysicalVerificationStatus, number>();
+    for (const r of rows) byStatus.set(r.status, (byStatus.get(r.status) ?? 0) + r.count);
     const total = [...byStatus.values()].reduce((a, b) => a + b, 0);
 
     return {
@@ -626,6 +817,7 @@ export class PhysicalVerificationService {
         rejected: byStatus.get('REJECTED') ?? 0,
         reportGenerated: byStatus.get('REPORT_GENERATED') ?? 0,
         failed: byStatus.get('FAILED') ?? 0,
+        buckets: countBuckets(rows),
       },
     };
   }
@@ -636,13 +828,12 @@ export class PhysicalVerificationService {
   ): Promise<APIResponseInterface<PhysicalVerification>> {
     let clientId: string;
     if (isPlatformStaff(user.role)) {
-      const resolved =
-        user.clientId || (dto as { clientId?: string }).clientId?.trim();
+      const resolved = dto.clientId?.trim() || user.clientId;
       if (!resolved) {
         throw new BadRequestException('Client is required');
       }
       clientId = resolved;
-      await this.hierarchy.assertCanAccessClient(user, clientId);
+      await this.hierarchy.assertCanAccessPhysicalClient(user, clientId);
     } else {
       if (!user.clientId) {
         throw new ForbiddenException('Client context missing');
@@ -657,6 +848,7 @@ export class PhysicalVerificationService {
       status: 'DRAFT',
       reportPayload: null,
       reportGeneratedAt: null,
+      createdByUserId: user.sub ?? null,
     });
     this.syncSearchFields(entity);
 
@@ -735,6 +927,18 @@ export class PhysicalVerificationService {
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('Completed verifications cannot be edited');
     }
+    if (!isPlatformStaff(user.role) && record.status !== 'DRAFT') {
+      return this.updateDocumentsAfterSubmit(record, dto, user);
+    }
+    if (
+      dto.verificationMode &&
+      dto.verificationMode !== record.verificationMode &&
+      record.status !== 'DRAFT'
+    ) {
+      throw new BadRequestException(
+        'Verification mode can only be changed while the case is a draft',
+      );
+    }
     // Priority is Super Admin only — ignore client-sent priority on general PATCH.
     const dtoForMap =
       isPlatformStaff(user.role) ? dto : { ...dto, priority: undefined };
@@ -744,6 +948,47 @@ export class PhysicalVerificationService {
     return {
       code: HttpStatus.OK,
       message: 'Physical verification updated successfully',
+      data: saved,
+    };
+  }
+
+  /**
+   * After submission the client may only correct documents (e.g. ones the sampler rejected).
+   * Applicant / address data is locked because field visits were already built from it.
+   */
+  private async updateDocumentsAfterSubmit(
+    record: PhysicalVerification,
+    dto: UpsertPhysicalVerificationDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    if (['CANCEL', 'FAILED'].includes(record.status)) {
+      throw new BadRequestException('This request is closed and can no longer be edited');
+    }
+    if (!dto.documentTypeVerifications) {
+      throw new BadRequestException(
+        'This request has been submitted. Only documents can be corrected now.',
+      );
+    }
+    const fields = this.mapDtoToFields(
+      {
+        documentTypeVerifications: dto.documentTypeVerifications,
+        hasCoApplicant: record.hasCoApplicant,
+        verificationMode: record.verificationMode,
+      } as UpsertPhysicalVerificationDto,
+      record,
+    );
+    record.documentTypeVerifications = fields.documentTypeVerifications ?? [];
+    const saved = await this.repo.save(record);
+    await this.addLog(
+      saved.id,
+      'UPDATED',
+      'Client updated documents after submission (applicant and address details are locked)',
+      user.sub,
+      { documentCount: saved.documentTypeVerifications?.length ?? 0 },
+    );
+    return {
+      code: HttpStatus.OK,
+      message: 'Documents updated. Applicant and address details are locked after submission.',
       data: saved,
     };
   }
@@ -759,14 +1004,84 @@ export class PhysicalVerificationService {
     }
   > {
     const record = await this.findOwned(id, user);
+    const noAssignment = { assigned: [], skipped: [], candidates: [] };
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('Verification is already completed');
     }
-    if (['AGENT_ASSIGNED', 'AGENT_DRAFT', 'AGENT_SUBMITTED', 'APPROVED', 'REJECTED'].includes(record.status)) {
-      throw new BadRequestException('Case is already in field agent workflow');
+    if (record.status !== 'DRAFT') {
+      // Re-submitting regenerates visits, so it is only safe before any agent is assigned.
+      const existingVisits = await this.visitService.getVisitsForParentId(record.id);
+      const anyAssigned =
+        !!record.assignedFieldAgentUserId ||
+        existingVisits.some((v) => !!v.assignedFieldAgentUserId);
+      if (!['IN_PROGRESS', 'ON_HOLD'].includes(record.status) || anyAssigned) {
+        throw new BadRequestException(
+          'This request is already submitted and in progress. Move it back to Initiate (draft) to resubmit.',
+        );
+      }
+      if (!isPlatformStaff(user.role) && record.status === 'IN_PROGRESS') {
+        return {
+          code: HttpStatus.OK,
+          message: 'Request already submitted',
+          data: { ...record, visits: existingVisits } as PhysicalVerification & {
+            visits: PhysicalVerificationVisit[];
+          },
+          assignment: noAssignment,
+        };
+      }
     }
-    record.status = 'IN_PROGRESS';
-    const saved = await this.repo.save(record);
+
+    if (!modeNeedsAddress(record.verificationMode)) {
+      const hasDocument = (record.documentTypeVerifications ?? []).some(
+        (d) => d?.documentType?.trim() || d?.fileUrl?.trim(),
+      );
+      if (!hasDocument) {
+        throw new BadRequestException(
+          'Add at least one document for document verification',
+        );
+      }
+    }
+
+    const fromStatus = record.status;
+    const transitioned = await this.transitionToSubmitted(record.id, fromStatus);
+    if (!transitioned) {
+      const current = await this.repo.findOne({ where: { id: record.id } });
+      return {
+        code: HttpStatus.OK,
+        message: 'Request already submitted',
+        data: {
+          ...(current ?? record),
+          visits: await this.visitService.getVisitsForParentId(record.id),
+        } as PhysicalVerification & { visits: PhysicalVerificationVisit[] },
+        assignment: noAssignment,
+      };
+    }
+    const firstSubmit = fromStatus === 'DRAFT';
+    const submittedRecord = (await this.repo.findOne({ where: { id: record.id } })) ?? record;
+
+    if (!modeNeedsAddress(record.verificationMode)) {
+      const savedDoc = submittedRecord;
+      await this.visitService.deleteVisitsForParent(savedDoc.id);
+      await this.addLog(
+        savedDoc.id,
+        'SUBMITTED',
+        'Case submitted for document verification (no field visit)',
+        user.sub,
+        { verificationMode: savedDoc.verificationMode },
+      );
+      if (firstSubmit) await this.notify.caseSubmitted(savedDoc);
+      await this.notify.caseChanged(savedDoc);
+      return {
+        code: HttpStatus.OK,
+        message: 'Submitted for document verification',
+        data: { ...savedDoc, visits: [] } as PhysicalVerification & {
+          visits: PhysicalVerificationVisit[];
+        },
+        assignment: noAssignment,
+      };
+    }
+
+    const saved = submittedRecord;
     await this.visitService.createVisitsForParent(saved, user.sub);
     const withVisits = await this.visitService.getVisitsForParentId(saved.id);
     await this.syncParentFromVisits(saved.id);
@@ -780,10 +1095,21 @@ export class PhysicalVerificationService {
     );
 
     const parentForAssign = refreshed ?? saved;
-    const assignment = await this.autoAssignService.autoAssignVisitsForParent(
-      parentForAssign,
-      user,
-    );
+    const autoEligible = isAutoAssignEligible(parentForAssign, withVisits.length);
+    const assignment = autoEligible
+      ? await this.autoAssignService.autoAssignVisitsForParent(parentForAssign, user)
+      : { assigned: [], skipped: [], candidates: [] };
+    if (!autoEligible) {
+      await this.addLog(
+        saved.id,
+        'AUTO_ASSIGN_SKIPPED',
+        parentForAssign.verificationMode !== 'FIELD'
+          ? `Manual assignment: ${withVisits.length} visit(s) on a ${parentForAssign.verificationMode === 'FIELD_AND_DOCUMENT' ? 'field and document' : 'document'} case`
+          : `Manual assignment: ${withVisits.length} unique addresses (auto-assign runs only for a single address)`,
+        user.sub,
+        { visitCount: withVisits.length, verificationMode: parentForAssign.verificationMode },
+      );
+    }
     if (assignment.assigned.length) {
       await this.addLog(
         saved.id,
@@ -810,15 +1136,19 @@ export class PhysicalVerificationService {
     const visitsAfter = await this.visitService.getVisitsForParentId(saved.id);
     await this.syncParentFromVisits(saved.id);
     const finalRecord = await this.repo.findOne({ where: { id: saved.id } });
+    if (firstSubmit) await this.notify.caseSubmitted(finalRecord ?? saved);
+    await this.notify.caseChanged(finalRecord ?? saved);
 
     console.log('[TELEPHONY] Submit success — triggering INITIAL_SUBMISSION call for case:', saved.id);
     this.telephonyService.triggerInitialSubmissionCall(saved.id, user.sub);
 
     const message = assignment.assigned.length
       ? `Submitted and auto-assigned ${assignment.assigned.length} visit(s)`
-      : assignment.skipped.length
-        ? 'Submitted. Some visits need manual field agent assignment.'
-        : 'Physical verification submitted for field processing';
+      : !autoEligible
+        ? `Submitted with ${withVisits.length} field visit(s). Assign field agents from the case details page.`
+        : assignment.skipped.length
+          ? 'Submitted. Some visits need manual field agent assignment.'
+          : 'Physical verification submitted for field processing';
 
     return {
       code: HttpStatus.OK,
@@ -828,6 +1158,19 @@ export class PhysicalVerificationService {
       },
       assignment,
     };
+  }
+
+  /** Atomic status move so concurrent / double submits cannot both build visits. */
+  private async transitionToSubmitted(id: string, fromStatus: PhysicalVerificationStatus): Promise<boolean> {
+    const set: Record<string, unknown> = { status: 'IN_PROGRESS' };
+    if (fromStatus === 'DRAFT') set.submittedAt = () => 'CURRENT_TIMESTAMP';
+    const result = await this.repo
+      .createQueryBuilder()
+      .update(PhysicalVerification)
+      .set(set as any)
+      .where('id = :id AND status = :fromStatus', { id, fromStatus })
+      .execute();
+    return (result.affected ?? 0) > 0;
   }
 
   private async syncParentFromVisits(parentId: string): Promise<void> {
@@ -846,6 +1189,11 @@ export class PhysicalVerificationService {
     const record = await this.findOwned(id, user);
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('Completed verifications cannot be modified');
+    }
+    if (!modeNeedsAddress(record.verificationMode)) {
+      throw new BadRequestException(
+        'Document verification cases do not need a field agent',
+      );
     }
     if (
       ![
@@ -947,7 +1295,7 @@ export class PhysicalVerificationService {
     const record =
       user.role === Role.FIELD_AGENT
         ? await this.findOwned(id, user)
-        : await this.findRecordForAdminEdit(id);
+        : await this.findRecordForAdminEdit(id, user);
     if (user.role === Role.FIELD_AGENT) {
       await this.assertFieldAgentEditable(record);
     }
@@ -977,7 +1325,7 @@ export class PhysicalVerificationService {
     const record =
       user.role === Role.FIELD_AGENT
         ? await this.findOwned(id, user)
-        : await this.findRecordForAdminEdit(id);
+        : await this.findRecordForAdminEdit(id, user);
 
     if (user.role === Role.FIELD_AGENT) {
       await this.assertFieldAgentEditable(record);
@@ -1173,7 +1521,7 @@ export class PhysicalVerificationService {
       throw new ForbiddenException('Only platform staff can approve verifications');
     }
 
-    const record = await this.repo.findOne({ where: { id } });
+    const record = await this.findOwned(id, user);
     if (!record) throw new NotFoundException('Physical verification not found');
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('Completed verifications cannot be approved');
@@ -1212,7 +1560,7 @@ export class PhysicalVerificationService {
       throw new ForbiddenException('Only platform staff can reject verifications');
     }
 
-    const record = await this.repo.findOne({ where: { id } });
+    const record = await this.findOwned(id, user);
     if (!record) throw new NotFoundException('Physical verification not found');
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('Completed verifications cannot be rejected');
@@ -1258,6 +1606,7 @@ export class PhysicalVerificationService {
     if (visits.length) {
       await this.visitService.assertAllVisitsApproved(record.id);
     }
+    this.assertDocumentsApproved(record);
 
     let template: Awaited<
       ReturnType<PhysicalFormTemplateService['resolve']>
@@ -1275,6 +1624,22 @@ export class PhysicalVerificationService {
       }
     }
 
+    // Only the automatic path reaches here without a final status: every visit matched the
+    // expected answers, so the outcome is Positive by System.
+    if (!record.finalStatus) {
+      record.finalStatus = 'POSITIVE';
+      record.finalStatusRemark = 'All questionnaire answers matched the expected answers';
+      record.finalStatusByUserId = null;
+      record.finalStatusByName = 'System';
+      record.finalStatusAt = new Date();
+      await this.addLog(record.id, 'FINAL_STATUS_SET', 'Final status set to POSITIVE by System', null, {
+        from: null,
+        to: 'POSITIVE',
+        remark: record.finalStatusRemark,
+        automatic: true,
+      });
+    }
+
     record.reportPayload = buildPhysicalReport(record, visits, template);
     record.status = 'REPORT_GENERATED';
     record.reportGeneratedAt = new Date();
@@ -1283,18 +1648,71 @@ export class PhysicalVerificationService {
     await this.addLog(saved.id, 'COMPLETED', reason, performedByUserId);
     this.telephonyService.triggerFinalReportCall(saved.id, performedByUserId);
     await this.misService.ensurePendingForClosedCase(saved).catch(() => undefined);
+    await this.notify.caseChanged(saved);
     return saved;
+  }
+
+  /** Final outcome of the case. Can be changed until the report is generated; history is logged. */
+  async setFinalStatus(
+    id: string,
+    dto: SetPhysicalFinalStatusDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can set the final status');
+    }
+    const record = await this.findOwned(id, user);
+    if (['DRAFT', 'CANCEL', 'FAILED'].includes(record.status)) {
+      throw new BadRequestException('Final status can be set only on submitted, open cases');
+    }
+    if (record.status === 'REPORT_GENERATED') {
+      throw new BadRequestException('The report is already generated; the final status is locked');
+    }
+    await this.applyFinalStatus(record, dto.finalStatus, dto.remark, user);
+    const saved = await this.repo.save(record);
+    return {
+      code: HttpStatus.OK,
+      message: `Final status set to ${dto.finalStatus}`,
+      data: saved,
+    };
+  }
+
+  private async applyFinalStatus(
+    record: PhysicalVerification,
+    finalStatus: SetPhysicalFinalStatusDto['finalStatus'],
+    remark: string | undefined | null,
+    user: AuthedUser,
+  ): Promise<void> {
+    const previous = record.finalStatus;
+    const cleanRemark = remark?.trim() || null;
+    if (previous === finalStatus && (record.finalStatusRemark ?? null) === cleanRemark) return;
+    const performerName = await this.resolvePerformerName(user.sub);
+    record.finalStatus = finalStatus;
+    record.finalStatusRemark = cleanRemark;
+    record.finalStatusByUserId = user.sub ?? null;
+    record.finalStatusByName = performerName;
+    record.finalStatusAt = new Date();
+    await this.addLog(
+      record.id,
+      'FINAL_STATUS_SET',
+      previous
+        ? `${performerName ?? 'Sampler'} changed final status from ${previous} to ${finalStatus}`
+        : `${performerName ?? 'Sampler'} set final status to ${finalStatus}`,
+      user.sub,
+      { from: previous ?? null, to: finalStatus, remark: cleanRemark },
+    );
   }
 
   async complete(
     id: string,
     user: AuthedUser,
+    dto: CompletePhysicalVerificationDto = {},
   ): Promise<APIResponseInterface<PhysicalVerification>> {
     if (!isPlatformStaff(user.role)) {
       throw new ForbiddenException('Only platform staff can complete and generate report');
     }
 
-    const record = await this.repo.findOne({ where: { id } });
+    const record = await this.findOwned(id, user);
     if (!record) throw new NotFoundException('Physical verification not found');
     if (record.status === 'REPORT_GENERATED') {
       return {
@@ -1303,14 +1721,31 @@ export class PhysicalVerificationService {
         data: record,
       };
     }
+    if (!dto.finalStatus && !record.finalStatus) {
+      throw new BadRequestException(
+        'Select the final status (Positive, Negative or Refer) before generating the report',
+      );
+    }
 
     const visits = await this.visitService.getVisitsForParentId(record.id);
-    if (visits.length) {
+    if (!modeNeedsAddress(record.verificationMode)) {
+      if (!['IN_PROGRESS', 'APPROVED'].includes(record.status)) {
+        throw new BadRequestException(
+          'Document verification can be completed only after the case is submitted',
+        );
+      }
+    } else if (visits.length) {
       await this.visitService.assertAllVisitsApproved(record.id);
     } else if (!['AGENT_SUBMITTED', 'APPROVED'].includes(record.status)) {
       throw new BadRequestException(
         'Case must be submitted by field agent or approved before completion',
       );
+    }
+    this.assertDocumentsApproved(record);
+
+    if (dto.finalStatus) {
+      await this.applyFinalStatus(record, dto.finalStatus, dto.remark, user);
+      await this.repo.save(record);
     }
 
     const saved = await this.systemComplete(
@@ -1326,6 +1761,146 @@ export class PhysicalVerificationService {
     };
   }
 
+  /**
+   * Team Leader / sampler overview within the viewer's hierarchy:
+   * bucket counts per client, per sampler (via assigned clients) and visit counts per field agent.
+   */
+  async teamOverview(user: AuthedUser): Promise<
+    APIResponseInterface<{
+      clients: { clientId: string; clientName: string; total: number; buckets: Record<PhysicalBucketKey, number> }[];
+      samplers: {
+        userId: string;
+        name: string;
+        clientIds: string[];
+        total: number;
+        buckets: Record<PhysicalBucketKey, number>;
+      }[];
+      agents: {
+        userId: string;
+        name: string;
+        assigned: number;
+        inField: number;
+        submitted: number;
+        approved: number;
+        revisit: number;
+        completed: number;
+      }[];
+    }>
+  > {
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can view the team overview');
+    }
+
+    const qb = this.repo
+      .createQueryBuilder('pv')
+      .leftJoin('pv.client', 'client')
+      .select('pv.client_id', 'clientId')
+      .addSelect('MAX(COALESCE(client.bank_vendor_name, client.company_name))', 'clientName')
+      .addSelect('pv.status', 'status')
+      .addSelect('pv.verification_mode', 'mode')
+      .addSelect('COUNT(*)', 'count');
+    const allowed = await this.hierarchy.applyPhysicalHierarchyFilter(qb as any, 'pv', user);
+    const empty = { clients: [], samplers: [], agents: [] };
+    if (!allowed) {
+      return { code: HttpStatus.OK, message: 'Team overview fetched', data: empty };
+    }
+    await this.applyDraftVisibility(qb, user);
+    const raw = await qb
+      .groupBy('pv.client_id')
+      .addGroupBy('pv.status')
+      .addGroupBy('pv.verification_mode')
+      .getRawMany<{ clientId: string; clientName: string | null; status: string; mode: string | null; count: string }>();
+
+    const rowsByClient = new Map<string, { name: string; rows: { status: string; mode: string | null; count: number }[] }>();
+    for (const r of raw) {
+      const entry = rowsByClient.get(r.clientId) ?? { name: r.clientName?.trim() || 'Client', rows: [] };
+      entry.rows.push({ status: r.status, mode: r.mode, count: Number(r.count) || 0 });
+      rowsByClient.set(r.clientId, entry);
+    }
+    const clients = [...rowsByClient.entries()]
+      .map(([clientId, e]) => ({
+        clientId,
+        clientName: e.name,
+        total: e.rows.reduce((a, b) => a + b.count, 0),
+        buckets: countBuckets(e.rows),
+      }))
+      .sort((a, b) => a.clientName.localeCompare(b.clientName));
+
+    const accessibleIds = await this.hierarchy.getAccessibleUserIds(user as any);
+    const assignedRepo = this.repo.manager.getRepository(UserAssignedClient);
+    const assignments = await assignedRepo.find({
+      where: accessibleIds ? { userId: In(accessibleIds.length ? accessibleIds : ['__none__']) } : {},
+      select: ['userId', 'clientId'],
+    });
+    const clientsBySampler = new Map<string, string[]>();
+    for (const a of assignments) {
+      clientsBySampler.set(a.userId, [...(clientsBySampler.get(a.userId) ?? []), a.clientId]);
+    }
+    const samplerUsers = clientsBySampler.size
+      ? await this.userRepo.find({
+          where: { id: In([...clientsBySampler.keys()]) },
+          select: ['id', 'fullName', 'email', 'role'],
+        })
+      : [];
+    const samplers = samplerUsers
+      .filter((u) => isPlatformStaff(u.role))
+      .map((u) => {
+        const ids = [...new Set(clientsBySampler.get(u.id) ?? [])];
+        const rows = ids.flatMap((cid) => rowsByClient.get(cid)?.rows ?? []);
+        return {
+          userId: u.id,
+          name: u.fullName?.trim() || u.email,
+          clientIds: ids,
+          total: rows.reduce((a, b) => a + b.count, 0),
+          buckets: countBuckets(rows),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const agentWhere = accessibleIds
+      ? { role: Role.FIELD_AGENT, id: In(accessibleIds.length ? accessibleIds : ['__none__']) }
+      : { role: Role.FIELD_AGENT };
+    const agentUsers = await this.userRepo.find({
+      where: agentWhere as any,
+      select: ['id', 'fullName', 'email'],
+    });
+    const agentCounts = agentUsers.length
+      ? await this.repo.manager
+          .getRepository(PhysicalVerificationVisit)
+          .createQueryBuilder('v')
+          .select('v.assigned_field_agent_user_id', 'agentId')
+          .addSelect('v.status', 'status')
+          .addSelect('COUNT(*)', 'count')
+          .where('v.assigned_field_agent_user_id IN (:...agentIds)', { agentIds: agentUsers.map((a) => a.id) })
+          .groupBy('v.assigned_field_agent_user_id')
+          .addGroupBy('v.status')
+          .getRawMany<{ agentId: string; status: string; count: string }>()
+      : [];
+    const agents = agentUsers
+      .map((a) => {
+        const mine = agentCounts.filter((c) => c.agentId === a.id);
+        const n = (...statuses: string[]) =>
+          mine.filter((c) => statuses.includes(c.status)).reduce((s, c) => s + (Number(c.count) || 0), 0);
+        return {
+          userId: a.id,
+          name: a.fullName?.trim() || a.email,
+          assigned: n('IN_PROGRESS', 'ASSIGNED', 'AGENT_ASSIGNED'),
+          inField: n('AGENT_DRAFT'),
+          submitted: n('AGENT_SUBMITTED'),
+          approved: n('APPROVED'),
+          revisit: n('REJECTED'),
+          completed: n('REPORT_GENERATED'),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return {
+      code: HttpStatus.OK,
+      message: 'Team overview fetched',
+      data: { clients, samplers, agents },
+    };
+  }
+
   async updatePriority(
     id: string,
     dto: UpdatePhysicalPriorityDto,
@@ -1334,7 +1909,7 @@ export class PhysicalVerificationService {
     if (!isPlatformStaff(user.role)) {
       throw new ForbiddenException('Only platform staff can update priority');
     }
-    const record = await this.repo.findOne({ where: { id } });
+    const record = await this.findOwned(id, user);
     if (!record) throw new NotFoundException('Physical verification not found');
     if (record.status === 'REPORT_GENERATED' || record.status === 'CANCEL') {
       throw new BadRequestException('Priority cannot be changed for closed/cancelled cases');
@@ -1363,10 +1938,26 @@ export class PhysicalVerificationService {
     if (!isPlatformStaff(user.role)) {
       throw new ForbiddenException('Only platform staff can update case status');
     }
-    const record = await this.repo.findOne({ where: { id } });
-    if (!record) throw new NotFoundException('Physical verification not found');
+    const record = await this.findOwned(id, user);
     if (record.status === 'REPORT_GENERATED') {
       throw new BadRequestException('Closed cases cannot change status');
+    }
+    if (
+      !modeNeedsAddress(record.verificationMode) &&
+      ['AGENT_ASSIGNED', 'AGENT_SUBMITTED'].includes(dto.status)
+    ) {
+      throw new BadRequestException(
+        'Document verification cases have no field agent, so On Field / Report Draft cannot be set',
+      );
+    }
+    if (dto.status === 'REPORT_GENERATED') {
+      const canReport =
+        !!user.sub &&
+        (await this.permissions.userHasPermission(user.sub, user.role, 'PV_FINAL_REPORT', ['EDIT']));
+      if (!canReport) {
+        throw new ForbiddenException('You do not have permission to generate the final report');
+      }
+      return this.complete(id, user);
     }
     const prev = record.status;
     record.status = dto.status;
@@ -1379,14 +1970,74 @@ export class PhysicalVerificationService {
     const saved = await this.repo.save(record);
     await this.addLog(
       saved.id,
-      'UPDATED',
+      'STATUS_CHANGED',
       `Case status changed from ${prev} to ${dto.status}`,
       user.sub,
       { from: prev, to: dto.status, note: dto.note?.trim() || null },
     );
+    await this.notify.caseChanged(saved);
     return {
       code: HttpStatus.OK,
       message: 'Case status updated successfully',
+      data: saved,
+    };
+  }
+
+  async reviewDocument(
+    id: string,
+    index: number,
+    dto: ReviewPhysicalDocumentDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can review documents');
+    }
+    const record = await this.findOwned(id, user);
+    if (!modeNeedsDocuments(record.verificationMode)) {
+      throw new BadRequestException('This case has no document verification');
+    }
+    if (['DRAFT', 'REPORT_GENERATED', 'CANCEL'].includes(record.status)) {
+      throw new BadRequestException('Documents can be reviewed only on submitted, open cases');
+    }
+    const docs = [...(record.documentTypeVerifications ?? [])];
+    if (!Number.isInteger(index) || index < 0 || index >= docs.length) {
+      throw new NotFoundException('Document not found');
+    }
+    const note = dto.note?.trim() || null;
+    if (!note) {
+      throw new BadRequestException(
+        dto.status === 'REJECTED'
+          ? 'Please give a reason when rejecting a document'
+          : 'Please add a remark when approving a document',
+      );
+    }
+    const performerName = await this.resolvePerformerName(user.sub);
+    const reviewedAt = new Date().toISOString();
+    docs[index] = {
+      ...docs[index],
+      reviewStatus: dto.status,
+      reviewNote: note,
+      reviewedByUserId: user.sub ?? null,
+      reviewedByName: performerName,
+      reviewedAt,
+    };
+    record.documentTypeVerifications = docs;
+    const saved = await this.repo.save(record);
+
+    const label = docs[index].documentType?.trim() || `Document ${index + 1}`;
+    await this.addLog(
+      saved.id,
+      dto.status === 'APPROVED' ? 'DOCUMENT_APPROVED' : 'DOCUMENT_REJECTED',
+      `${performerName ?? 'Sampler'} ${dto.status === 'APPROVED' ? 'approved' : 'rejected'} ${label}${note ? `: ${note}` : ''}`,
+      user.sub,
+      { index, documentType: label, status: dto.status, note },
+    );
+    await this.notify.documentReviewed(saved, docs[index], dto.status, note, reviewedAt);
+    await this.notify.caseChanged(saved);
+
+    return {
+      code: HttpStatus.OK,
+      message: dto.status === 'APPROVED' ? 'Document approved' : 'Document rejected',
       data: saved,
     };
   }
@@ -1395,7 +2046,7 @@ export class PhysicalVerificationService {
     if (!isPlatformStaff(user.role)) {
       throw new ForbiddenException('Only platform staff can delete verifications');
     }
-    const record = await this.repo.findOne({ where: { id } });
+    const record = await this.findOwned(id, user);
     if (!record) {
       throw new NotFoundException('Physical verification not found');
     }
@@ -1506,7 +2157,7 @@ export class PhysicalVerificationService {
         ? `Case submitted and auto-assigned to ${assignment.assigned
             .map((a) => a.agentName)
             .join(', ')}`
-        : 'Case submitted. No available field agent for auto-assign — Super Admin can assign manually.',
+        : submitted.message,
       data: {
         record: refreshed.data ?? submitted.data!,
         assignment,
@@ -1536,7 +2187,7 @@ export class PhysicalVerificationService {
       code: HttpStatus.OK,
       message: assignment.assigned.length
         ? `Submitted and auto-assigned (${assignment.assigned.length} visit(s))`
-        : 'Submitted. Auto-assign found no available agents — Super Admin can assign manually.',
+        : submitted.message,
       data: { record: refreshed.data ?? submitted.data!, assignment },
     };
   }
@@ -1559,6 +2210,11 @@ export class PhysicalVerificationService {
     if (!parent) throw new NotFoundException('Physical verification not found');
     if (parent.status === 'REPORT_GENERATED') {
       throw new BadRequestException('Completed verifications cannot be modified');
+    }
+    if (!modeNeedsAddress(parent.verificationMode)) {
+      throw new BadRequestException(
+        'Document verification cases do not need a field agent',
+      );
     }
 
     const assignment = await this.autoAssignService.autoAssignVisitsForParent(
@@ -1649,6 +2305,21 @@ export class PhysicalVerificationService {
     const declinedAgentUserId = declined.declinedAgentUserId;
     if (!declinedAgentUserId || !declined.data) {
       return declined;
+    }
+
+    const parent = await this.repo.findOne({ where: { id: declined.data.physicalVerificationId } });
+    const siblingCount = parent
+      ? (await this.visitService.getVisitsForParentId(parent.id)).length
+      : 0;
+    if (!parent || !isAutoAssignEligible(parent, siblingCount)) {
+      await this.addLog(
+        declined.data.physicalVerificationId,
+        'AUTO_ASSIGN_SKIPPED',
+        'Visit declined — waiting for manual assignment',
+        user.sub,
+        { visitId, previousAgentUserId: declinedAgentUserId },
+      );
+      return { ...declined, message: 'Visit declined — awaiting manual assign' };
     }
 
     // System actor for requeue so assignVisitAgentSystem is allowed

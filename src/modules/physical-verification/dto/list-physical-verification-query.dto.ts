@@ -1,6 +1,7 @@
 import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import type { PhysicalVerificationStatus } from '../interfaces/physical-verification.interface';
+import { PHYSICAL_BUCKET_KEYS, type PhysicalBucketKey } from '../helpers/physical-buckets.helper';
 
 export class ListPhysicalVerificationQueryDto {
   @IsOptional()
@@ -57,4 +58,9 @@ export class ListPhysicalVerificationQueryDto {
   @IsOptional()
   @IsUUID()
   clientId?: string;
+
+  /** Dashboard bucket (see PHYSICAL_BUCKETS); combined with `status` when both are sent. */
+  @IsOptional()
+  @IsIn(PHYSICAL_BUCKET_KEYS as unknown as string[])
+  bucket?: PhysicalBucketKey;
 }

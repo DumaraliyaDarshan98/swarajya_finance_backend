@@ -28,10 +28,16 @@ import { User } from '../../user/entities/user.entity';
 import { FieldAssistant } from '../../field-assistance/entities/field-assistant.entity';
 import { ListAgentVisitsQueryDto } from '../dto/list-agent-visits-query.dto';
 import {
+  addressKeysNeedingGeo,
   allVisitsApproved,
   buildVisitsFromParent,
   rollupParentStatus,
+  visitPartiesLabel,
+  type AddressCoord,
 } from '../helpers/visit-workflow.helper';
+import { partyAddresses } from '../helpers/party-addresses.helper';
+import { GeoService } from '../../geo/geo.service';
+import { PhysicalNotifyService } from './physical-notify.service';
 import {
   scoreFormAnswers,
   validateRequiredAnswers,
@@ -72,42 +78,102 @@ export class PhysicalVerificationVisitService {
     private fieldAgentWalletService: FieldAgentWalletService,
     private readonly hierarchy: ReportingHierarchyService,
     private readonly trackingGateway: FieldAgentTrackingGateway,
+    private readonly geoService: GeoService,
+    private readonly notify: PhysicalNotifyService,
   ) {}
 
   async createVisitsForParent(
     parent: PhysicalVerification,
     userId?: string,
   ): Promise<PhysicalVerificationVisit[]> {
-    const specs = buildVisitsFromParent(parent);
+    const coords = await this.resolveAddressCoords(parent);
+    const specs = buildVisitsFromParent(parent, coords);
     if (!specs.length) {
-      throw new BadRequestException('At least one address (residential or office) is required');
+      throw new BadRequestException(
+        'Add at least one residential or office address for the applicant or co-applicant',
+      );
     }
 
-    await this.visitRepo.delete({ physicalVerificationId: parent.id });
-
-    const visits = specs.map((spec) =>
-      this.visitRepo.create({
-        physicalVerificationId: parent.id,
-        addressType: spec.addressType,
-        addressSnapshot: spec.addressSnapshot,
-        status: 'IN_PROGRESS',
-      }),
-    );
-
-    const saved = await this.visitRepo.save(visits);
+    const saved = await this.visitRepo.manager.transaction(async (em) => {
+      const repo = em.getRepository(PhysicalVerificationVisit);
+      await repo.delete({ physicalVerificationId: parent.id });
+      return repo.save(
+        specs.map((spec) =>
+          repo.create({
+            physicalVerificationId: parent.id,
+            addressType: spec.addressType,
+            addressSnapshot: spec.addressSnapshot,
+            status: 'IN_PROGRESS',
+          }),
+        ),
+      );
+    });
 
     for (const visit of saved) {
+      const parties = visitPartiesLabel(visit);
+      const snap = visit.addressSnapshot;
+      const merged = (snap?.addressKeys?.length ?? 0) > 1;
+      const mergeNote = !merged
+        ? ''
+        : snap?.groupedBy === 'PROXIMITY'
+          ? ` (applicant and co-applicant addresses ${snap.groupedDistanceMeters ?? '≤500'} m apart grouped into one visit)`
+          : ' (same address merged into one visit)';
       await this.addLog(
         parent.id,
         visit.id,
         'SUBMITTED',
-        `${visit.addressType} address visit created for field verification`,
+        `${visit.addressType === 'RESIDENTIAL' ? 'Residential' : 'Office'} visit created${
+          parties ? ` for ${parties}` : ''
+        }${mergeNote}`,
         userId,
-        { addressType: visit.addressType },
+        {
+          addressType: visit.addressType,
+          addressKeys: snap?.addressKeys ?? [],
+          groupedBy: snap?.groupedBy ?? null,
+          groupedDistanceMeters: snap?.groupedDistanceMeters ?? null,
+        },
       );
     }
 
     return saved;
+  }
+
+  /**
+   * Coordinates for the visits: every pinned address location is kept (used for routing and
+   * auto-assign). Addresses that could be proximity-grouped (types both parties have) and have
+   * no pin get a full-address geocode within a time budget; unlocated ones are not grouped.
+   */
+  private async resolveAddressCoords(parent: PhysicalVerification): Promise<Map<string, AddressCoord>> {
+    const coords = new Map<string, AddressCoord>();
+    const all = [
+      ...partyAddresses(parent.applicant, 'APPLICANT'),
+      ...(parent.hasCoApplicant ? partyAddresses(parent.coApplicant, 'CO_APPLICANT') : []),
+    ];
+    for (const a of all) {
+      if (a.latitude != null && a.longitude != null && Number.isFinite(Number(a.latitude)) && Number.isFinite(Number(a.longitude))) {
+        coords.set(a.key, { lat: Number(a.latitude), lng: Number(a.longitude), source: 'PINNED' });
+      }
+    }
+    const candidates = addressKeysNeedingGeo(parent).filter((a) => !coords.has(a.key));
+    const deadline = Date.now() + 15000;
+    for (const a of candidates) {
+      const remaining = deadline - Date.now();
+      if (remaining < 1000) continue;
+      const line = a.address?.trim() || [a.flatPlotNo, a.buildingName].map((p) => p?.trim()).filter(Boolean).join(', ');
+      const query = [line, a.landmark, a.city, a.state, a.pincode].map((p) => p?.trim()).filter(Boolean).join(', ');
+      if (!line || !query) continue;
+      try {
+        const hit = await this.geoService.geocodePrecise(query, Math.min(6000, remaining));
+        if (hit) coords.set(a.key, { lat: hit.lat, lng: hit.lng, source: 'GEOCODED' });
+      } catch {
+        // Unlocated addresses keep their own visit.
+      }
+    }
+    return coords;
+  }
+
+  async deleteVisitsForParent(parentId: string): Promise<void> {
+    await this.visitRepo.delete({ physicalVerificationId: parentId });
   }
 
   async listVisitsForParent(
@@ -333,21 +399,53 @@ export class PhysicalVerificationVisitService {
       throw new BadRequestException('Selected user is not an active field agent');
     }
 
+    // Same agent already working the visit: keep their draft instead of resetting it.
+    if (
+      visit.assignedFieldAgentUserId === agentUser.id &&
+      ['AGENT_ASSIGNED', 'AGENT_DRAFT'].includes(visit.status)
+    ) {
+      return { code: HttpStatus.OK, message: 'Visit is already assigned to this field agent', data: visit };
+    }
+
     const isReassign = ['AGENT_ASSIGNED', 'AGENT_DRAFT', 'AGENT_SUBMITTED', 'APPROVED', 'REJECTED'].includes(
       visit.status,
     );
     const previousAgentName = visit.assignedFieldAgentName;
+    const previousAgentId = visit.assignedFieldAgentUserId;
+    const previousStatus = visit.status;
 
-    visit.assignedFieldAgentUserId = agentUser.id;
-    visit.assignedFieldAgentName = agentUser.fullName?.trim() || agentUser.email;
-    visit.assignedAt = new Date();
-    visit.status = 'AGENT_ASSIGNED';
-    visit.fieldAgentSubmission = null;
-    visit.rejectionReason = null;
-    visit.adminReviewNote = null;
-
-    const saved = await this.visitRepo.save(visit);
-    await this.syncParentFromVisits(visit.physicalVerificationId);
+    const changes = {
+      assignedFieldAgentUserId: agentUser.id,
+      assignedFieldAgentName: agentUser.fullName?.trim() || agentUser.email,
+      assignedAt: new Date(),
+      status: 'AGENT_ASSIGNED' as const,
+      fieldAgentSubmission: null,
+      rejectionReason: null,
+      adminReviewNote: null,
+    };
+    // Conditional write: a concurrent assignment of the same visit makes this one fail cleanly.
+    const result = await this.visitRepo
+      .createQueryBuilder()
+      .update(PhysicalVerificationVisit)
+      .set(changes as any)
+      .where('id = :id', { id: visit.id })
+      .andWhere('status = :previousStatus', { previousStatus })
+      .andWhere(
+        previousAgentId
+          ? 'assigned_field_agent_user_id = :previousAgentId'
+          : 'assigned_field_agent_user_id IS NULL',
+        { previousAgentId },
+      )
+      .execute();
+    if (!result.affected) {
+      throw new BadRequestException(
+        'This visit was just updated by someone else. Refresh and try again.',
+      );
+    }
+    const saved = (await this.visitRepo.findOne({ where: { id: visit.id } })) ?? Object.assign(visit, changes);
+    const syncedParent = await this.syncParentFromVisits(visit.physicalVerificationId);
+    await this.notify.visitAssigned(syncedParent, saved);
+    await this.notify.caseChanged(syncedParent);
     if (saved.assignedFieldAgentUserId) {
       this.trackingGateway.emitWorkMapRefresh(saved.assignedFieldAgentUserId, 'assigned');
       this.emitStopUpdated(saved, 'assigned');
@@ -879,8 +977,7 @@ export class PhysicalVerificationVisitService {
     if (!isPlatformStaff(user.role)) {
       throw new ForbiddenException('Only platform staff can approve visits');
     }
-    const visit = await this.visitRepo.findOne({ where: { id: visitId } });
-    if (!visit) throw new NotFoundException('Visit not found');
+    const visit = await this.findVisitOwned(visitId, user);
     const parent = await this.parentRepo.findOne({
       where: { id: visit.physicalVerificationId },
     });
@@ -895,12 +992,23 @@ export class PhysicalVerificationVisitService {
     visit.adminReviewNote = dto.note?.trim() || null;
     visit.rejectionReason = null;
     const saved = await this.visitRepo.save(visit);
-    await this.syncParentFromVisits(visit.physicalVerificationId);
+    const syncedParent = await this.syncParentFromVisits(visit.physicalVerificationId);
     try {
       await this.fieldAgentWalletService.creditForVisitApproval(parent, saved);
     } catch {
       // Wallet credit failure should not block approval.
     }
+    const performerName = await this.resolvePerformerName(user.sub);
+    await this.addLog(
+      parent.id,
+      saved.id,
+      'APPROVED',
+      `${performerName ?? 'Sampler'} approved ${visitPartiesLabel(saved) || saved.addressType} visit${saved.adminReviewNote ? `: ${saved.adminReviewNote}` : ''}`,
+      user.sub,
+      { visitId: saved.id, note: saved.adminReviewNote },
+    );
+    await this.notify.visitReviewed(syncedParent, saved, 'APPROVED', saved.adminReviewNote);
+    await this.notify.caseChanged(syncedParent);
     return { code: HttpStatus.OK, message: 'Visit approved successfully', data: saved };
   }
 
@@ -912,8 +1020,7 @@ export class PhysicalVerificationVisitService {
     if (!isPlatformStaff(user.role)) {
       throw new ForbiddenException('Only platform staff can reject visits');
     }
-    const visit = await this.visitRepo.findOne({ where: { id: visitId } });
-    if (!visit) throw new NotFoundException('Visit not found');
+    const visit = await this.findVisitOwned(visitId, user);
     const parent = await this.parentRepo.findOne({
       where: { id: visit.physicalVerificationId },
     });
@@ -928,7 +1035,18 @@ export class PhysicalVerificationVisitService {
     visit.rejectionReason = dto.reason.trim();
     visit.adminReviewNote = dto.note?.trim() || null;
     const saved = await this.visitRepo.save(visit);
-    await this.syncParentFromVisits(visit.physicalVerificationId);
+    const syncedParent = await this.syncParentFromVisits(visit.physicalVerificationId);
+    const performerName = await this.resolvePerformerName(user.sub);
+    await this.addLog(
+      parent.id,
+      saved.id,
+      'REJECTED',
+      `${performerName ?? 'Sampler'} rejected ${visitPartiesLabel(saved) || saved.addressType} visit: ${saved.rejectionReason}`,
+      user.sub,
+      { visitId: saved.id, reason: saved.rejectionReason, note: saved.adminReviewNote },
+    );
+    await this.notify.visitReviewed(syncedParent, saved, 'REJECTED', saved.rejectionReason);
+    await this.notify.caseChanged(syncedParent);
     return { code: HttpStatus.OK, message: 'Visit rejected successfully', data: saved };
   }
 

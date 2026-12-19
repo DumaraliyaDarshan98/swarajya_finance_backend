@@ -21,6 +21,10 @@ import {
 } from '../entities/physical-verification-visit.entity';
 import { PhysicalVerificationVisitService } from './physical-verification-visit.service';
 import type { PhysicalAddressBlock } from '../interfaces/physical-verification.interface';
+import { UserAssignedClient } from '../../user/entities/user-assigned-client.entity';
+import { ReportingHierarchyService } from '../../../common/services/reporting-hierarchy.service';
+import { isPlatformStaff } from '../../../common/utils/platform-staff.util';
+import { istDateString } from '../../../common/utils/ist-time.util';
 
 type AuthedUser = { role: Role; clientId?: string; sub?: string };
 
@@ -73,10 +77,13 @@ export class PhysicalVerificationAutoAssignService {
     private readonly geoService: GeoService,
     @Inject(forwardRef(() => PhysicalVerificationVisitService))
     private readonly visitService: PhysicalVerificationVisitService,
+    @InjectRepository(UserAssignedClient)
+    private readonly assignedClientRepo: Repository<UserAssignedClient>,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {}
 
   private todayDate(): string {
-    return new Date().toISOString().slice(0, 10);
+    return istDateString();
   }
 
   private norm(value: string | null | undefined): string {
@@ -170,6 +177,28 @@ export class PhysicalVerificationAutoAssignService {
     return c.attendanceCheckedIn;
   }
 
+  /**
+   * Field agents that report (directly or through others) to the samplers assigned to the client.
+   * Returns null when the client has no assigned sampler, meaning the legacy all-agent pool applies.
+   */
+  private async agentIdsForClientHierarchy(clientId: string): Promise<Set<string> | null> {
+    const assignments = await this.assignedClientRepo.find({ where: { clientId }, select: ['userId'] });
+    const assignedIds = [...new Set(assignments.map((a) => a.userId))];
+    const samplers = assignedIds.length
+      ? await this.userRepo.find({ where: { id: In(assignedIds), isActive: true }, select: ['id', 'role'] })
+      : [];
+    const samplerIds = samplers.filter((u) => isPlatformStaff(u.role)).map((u) => u.id);
+    if (!samplerIds.length) {
+      this.logger.warn(`Client ${clientId} has no assigned sampler; auto-assign uses all active field agents`);
+      return null;
+    }
+    const subordinateIds = new Set<string>();
+    for (const id of samplerIds) {
+      for (const sub of await this.hierarchy.getSubordinateIds(id)) subordinateIds.add(sub);
+    }
+    return subordinateIds;
+  }
+
   async listCandidatesForVisit(
     visit: PhysicalVerificationVisit,
     parent: PhysicalVerification,
@@ -180,12 +209,14 @@ export class PhysicalVerificationAutoAssignService {
     hasVisitArea: boolean;
   }> {
     const exclude = new Set(options?.excludeUserIds ?? []);
+    const hierarchyAgentIds = await this.agentIdsForClientHierarchy(parent.clientId);
     const assistants = await this.assistantRepo.find({
       where: { status: 'Active' as any },
     });
     const userIds = assistants
       .map((a) => a.userId)
-      .filter((id): id is string => !!id && !exclude.has(id));
+      .filter((id): id is string => !!id && !exclude.has(id))
+      .filter((id) => !hierarchyAgentIds || hierarchyAgentIds.has(id));
 
     if (!userIds.length) {
       return { candidates: [], hasVisitGeo: false, hasVisitArea: false };
@@ -247,7 +278,13 @@ export class PhysicalVerificationAutoAssignService {
     const visitCity = this.norm(snap.city);
     const hasVisitArea = !!(visitPin || visitCity);
 
-    const geo = await this.geoService.geocode(this.addressQueryFromBlock(snap));
+    const snapLat = Number(visit.addressSnapshot?.latitude);
+    const snapLng = Number(visit.addressSnapshot?.longitude);
+    const pinned =
+      visit.addressSnapshot?.latitude != null && Number.isFinite(snapLat) && Number.isFinite(snapLng)
+        ? { lat: snapLat, lng: snapLng }
+        : null;
+    const geo = pinned ?? (await this.geoService.geocode(this.addressQueryFromBlock(snap)));
     const targetLat = geo?.lat ?? null;
     const targetLng = geo?.lng ?? null;
     const hasVisitGeo = targetLat != null && targetLng != null;

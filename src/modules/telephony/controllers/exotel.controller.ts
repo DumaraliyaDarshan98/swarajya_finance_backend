@@ -55,7 +55,7 @@ export class ExotelController {
 
   @Get('calls/:physicalVerificationId')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
   getCalls(@Param('physicalVerificationId') physicalVerificationId: string, @Request() req: AuthedReq) {
     return this.telephonyService.getCallsByPhysicalVerificationId(physicalVerificationId, req.user);
   }
@@ -104,7 +104,7 @@ export class ExotelController {
 
   @Get('recordings/:callRecordId/audio')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.SUPER_ADMIN, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
   async streamRecording(
     @Param('callRecordId') callRecordId: string,
     @Request() req: AuthedReq,

@@ -12,6 +12,8 @@ import { ConfigService } from '@nestjs/config';
 import { PhysicalVerificationCall } from './entities/physical-verification-call.entity';
 import { PhysicalVerification } from '../physical-verification/entities/physical-verification.entity';
 import { PhysicalLog, PhysicalLogAction } from '../physical-verification/entities/physical-log.entity';
+import { PhysicalVerificationVisit } from '../physical-verification/entities/physical-verification-visit.entity';
+import { ReportingHierarchyService } from '../../common/services/reporting-hierarchy.service';
 import { User } from '../user/entities/user.entity';
 import { ExotelProvider } from './providers/exotel.provider';
 import type { ITelephonyProvider } from './interfaces/telephony-provider.interface';
@@ -46,8 +48,11 @@ export class TelephonyService {
     private readonly logRepo: Repository<PhysicalLog>,
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    @InjectRepository(PhysicalVerificationVisit)
+    private readonly visitRepo: Repository<PhysicalVerificationVisit>,
     private readonly exotelProvider: ExotelProvider,
     private readonly config: ConfigService,
+    private readonly hierarchy: ReportingHierarchyService,
   ) {
     const providerName = (this.config.get<string>('telephony.provider') ?? 'exotel').toLowerCase();
     this.provider = providerName === 'exotel' ? this.exotelProvider : this.exotelProvider;
@@ -93,6 +98,20 @@ export class TelephonyService {
     }
     if (user.role === Role.FIELD_AGENT) {
       throw new ForbiddenException('Field agents cannot access call history');
+    }
+    if (user.role === Role.INTERNAL_USER) {
+      const visits = await this.visitRepo.find({
+        where: { physicalVerificationId: record.id },
+        select: ['assignedFieldAgentUserId'],
+      });
+      await this.hierarchy.assertCanAccessVerificationCase(user, {
+        clientId: record.clientId,
+        assignedFieldAgentUserIds: [
+          record.assignedFieldAgentUserId,
+          ...visits.map((v) => v.assignedFieldAgentUserId),
+        ],
+      });
+      return record;
     }
     if (record.clientId !== user.clientId) {
       throw new ForbiddenException('You can only access your own client verifications');

@@ -6,7 +6,8 @@ import type {
 } from '../interfaces/physical-verification.interface';
 import { PhysicalVerification } from '../entities/physical-verification.entity';
 import { PhysicalVerificationVisit } from '../entities/physical-verification-visit.entity';
-import { visitAddressLabel } from './visit-workflow.helper';
+import { visitAddressLabel, visitPartiesLabel } from './visit-workflow.helper';
+import { buildAddressLabelMap } from './party-addresses.helper';
 import type { PhysicalFormTemplate } from '../entities/physical-form-template.entity';
 
 function joinCompleteRemarks(
@@ -148,6 +149,7 @@ function buildVisitSummaries(
       visitId: visit.id,
       addressType: visit.addressType === 'RESIDENTIAL' ? 'Residential' : 'Office',
       addressLabel: visitAddressLabel(visit),
+      partiesLabel: visitPartiesLabel(visit) || undefined,
       status: visit.status,
       assignedFieldAgentName: visit.assignedFieldAgentName,
       formMatchPercent:
@@ -201,11 +203,16 @@ export function buildPhysicalReport(
   const state = residential.state || office.state || '';
   const city = residential.city || office.city || record.city || '';
 
+  const labels = buildAddressLabelMap(record);
+  const labelFor = (key?: string | null) => (key ? labels.get(key) : undefined);
+
   const completeRemarks = Array.isArray(record.completeRemarks)
     ? record.completeRemarks
         .map((r) => ({
           title: r.title?.trim() ?? '',
           remark: r.remark?.trim() ?? '',
+          addressKey: r.addressKey ?? null,
+          addressLabel: labelFor(r.addressKey),
         }))
         .filter((r) => r.title || r.remark)
     : [];
@@ -221,6 +228,8 @@ export function buildPhysicalReport(
     remark: d.remark || '',
     fileName: d.fileName || '',
     fileUrl: d.fileUrl,
+    addressKey: d.addressKey ?? null,
+    addressLabel: labelFor(d.addressKey),
   }));
 
   const visitSummaries = buildVisitSummaries(visits, template);
@@ -252,6 +261,10 @@ export function buildPhysicalReport(
     documents,
     visits: visitSummaries,
     finalReport: {
+      finalStatus: record.finalStatus ?? null,
+      finalStatusRemark: record.finalStatusRemark ?? null,
+      finalStatusBy: record.finalStatusByName ?? null,
+      finalStatusAt: record.finalStatusAt ? new Date(record.finalStatusAt).toISOString() : null,
       overallStatus: summary.overallStatus,
       reportDate,
       generatedAt: now.toISOString(),

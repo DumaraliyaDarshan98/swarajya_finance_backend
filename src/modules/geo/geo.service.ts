@@ -7,6 +7,13 @@ export interface GeocodeResult {
   source: string;
 }
 
+export interface RouteResult {
+  distanceKm: number;
+  /** Null when no routing service answered (straight-line distance only). */
+  durationMinutes: number | null;
+  source: 'GOOGLE' | 'OSRM' | 'STRAIGHT_LINE';
+}
+
 /** Rough city centroids used when remote geocoders fail. */
 const CITY_CENTROIDS: Record<string, { lat: number; lng: number }> = {
   ahmedabad: { lat: 23.0225, lng: 72.5714 },
@@ -34,6 +41,7 @@ const CITY_CENTROIDS: Record<string, { lat: number; lng: number }> = {
 export class GeoService {
   private readonly logger = new Logger(GeoService.name);
   private readonly cache = new Map<string, GeocodeResult | null>();
+  private readonly routeCache = new Map<string, { value: RouteResult; expires: number }>();
 
   async geocode(query: string): Promise<GeocodeResult | null> {
     const cleaned = query?.trim();
@@ -64,6 +72,109 @@ export class GeoService {
     return null;
   }
 
+  /**
+   * Full-address lookup only. Never falls back to pincode / city centroids, so the result can be
+   * used for distance decisions such as 500 m address grouping. Returns null when unsure.
+   */
+  async geocodePrecise(query: string, timeoutMs = 6000): Promise<GeocodeResult | null> {
+    const cleaned = query?.trim();
+    if (!cleaned) return null;
+    const cacheKey = `precise:${cleaned.toLowerCase()}`;
+    if (this.cache.has(cacheKey)) return this.cache.get(cacheKey) ?? null;
+    const result = await this.geocodeNominatim(`${cleaned}, India`, timeoutMs);
+    this.cache.set(cacheKey, result);
+    return result;
+  }
+
+  /**
+   * Road distance and travel time. Google Distance Matrix (live traffic) when GOOGLE_MAPS_API_KEY
+   * is set, else OSRM. If no router answers, only the straight-line distance is returned and
+   * durationMinutes stays null, so callers never show an invented ETA.
+   */
+  async route(
+    from: { lat: number; lng: number },
+    to: { lat: number; lng: number },
+  ): Promise<RouteResult> {
+    const key = [from.lat, from.lng, to.lat, to.lng].map((n) => n.toFixed(4)).join(',');
+    const cached = this.routeCache.get(key);
+    if (cached && cached.expires > Date.now()) return cached.value;
+
+    const googleKey = (process.env.GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAP_API_KEY || '').trim();
+    let value: RouteResult | null = null;
+    if (googleKey) value = await this.routeGoogle(from, to, googleKey);
+    if (!value) value = await this.routeOsrm(from, to);
+    if (!value) {
+      value = {
+        distanceKm: Math.round(this.straightLineKm(from, to) * 10) / 10,
+        durationMinutes: null,
+        source: 'STRAIGHT_LINE',
+      };
+    }
+    this.routeCache.set(key, { value, expires: Date.now() + 5 * 60 * 1000 });
+    return value;
+  }
+
+  private async routeGoogle(
+    from: { lat: number; lng: number },
+    to: { lat: number; lng: number },
+    apiKey: string,
+  ): Promise<RouteResult | null> {
+    try {
+      const url =
+        `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${from.lat},${from.lng}` +
+        `&destinations=${to.lat},${to.lng}&mode=driving&departure_time=now&key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        rows?: { elements?: { status: string; distance?: { value: number }; duration?: { value: number }; duration_in_traffic?: { value: number } }[] }[];
+      };
+      const el = body.rows?.[0]?.elements?.[0];
+      if (!el || el.status !== 'OK' || !el.distance || !el.duration) return null;
+      const seconds = el.duration_in_traffic?.value ?? el.duration.value;
+      return {
+        distanceKm: Math.round(el.distance.value / 100) / 10,
+        durationMinutes: Math.max(1, Math.round(seconds / 60)),
+        source: 'GOOGLE',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async routeOsrm(
+    from: { lat: number; lng: number },
+    to: { lat: number; lng: number },
+  ): Promise<RouteResult | null> {
+    try {
+      const base = (process.env.OSRM_BASE_URL || 'https://router.project-osrm.org').replace(/\/+$/, '');
+      const url = `${base}/route/v1/driving/${from.lng},${from.lat};${to.lng},${to.lat}?overview=false`;
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(6000),
+        headers: { 'User-Agent': 'SwarajyaFinance/1.0 (verification-routing)' },
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { code?: string; routes?: { distance: number; duration: number }[] };
+      const r = body.routes?.[0];
+      if (body.code !== 'Ok' || !r) return null;
+      return {
+        distanceKm: Math.round(r.distance / 100) / 10,
+        durationMinutes: Math.max(1, Math.round(r.duration / 60)),
+        source: 'OSRM',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private straightLineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+    const toRad = (d: number) => (d * Math.PI) / 180;
+    const dLat = toRad(b.lat - a.lat);
+    const dLng = toRad(b.lng - a.lng);
+    const h =
+      Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+    return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  }
+
   private buildQueryCandidates(query: string): string[] {
     const parts = query
       .split(',')
@@ -82,11 +193,12 @@ export class GeoService {
     return [...new Set(candidates)];
   }
 
-  private async geocodeNominatim(query: string): Promise<GeocodeResult | null> {
+  private async geocodeNominatim(query: string, timeoutMs = 10000): Promise<GeocodeResult | null> {
     try {
       const url =
         `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${encodeURIComponent(query)}`;
       const res = await fetch(url, {
+        signal: AbortSignal.timeout(timeoutMs),
         headers: {
           Accept: 'application/json',
           'User-Agent': 'SwarajyaFinance/1.0 (physical-verification-distance)',

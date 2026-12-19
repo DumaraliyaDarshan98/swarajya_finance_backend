@@ -30,7 +30,11 @@ export type PhysicalLogAction =
   | 'AUTO_CALL_FAILED'
   | 'RECORDING_RECEIVED'
   | 'CALL_RECALLED'
-  | 'CALL_FAILED';
+  | 'CALL_FAILED'
+  | 'DOCUMENT_APPROVED'
+  | 'DOCUMENT_REJECTED'
+  | 'STATUS_CHANGED'
+  | 'FINAL_STATUS_SET';
 
 @Entity('physical_logs')
 export class PhysicalLog {

@@ -15,7 +15,10 @@ import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
-import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
+import {
+  RequireAnyModulePermissions,
+  RequirePermissions,
+} from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 import {
   CreateTrainingDto,
@@ -72,21 +75,30 @@ export class TrainingAdminController {
 
   @Get('certificates/by-client/:clientId')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
-  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
+  @RequireAnyModulePermissions(
+    { moduleCode: 'TRAINING', anyOf: ['VIEW', 'LIST'] },
+    { moduleCode: 'CLIENT_MANAGEMENT', anyOf: ['VIEW', 'LIST', 'EDIT'] },
+  )
   certificatesByClient(@Param('clientId') clientId: string) {
     return this.trainingService.getCertificatesByClient(clientId);
   }
 
   @Get('certificates/by-field-agent/:fieldAssistantId')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
-  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
+  @RequireAnyModulePermissions(
+    { moduleCode: 'TRAINING', anyOf: ['VIEW', 'LIST'] },
+    { moduleCode: 'FIELD_AGENT', anyOf: ['VIEW', 'LIST', 'EDIT'] },
+  )
   certificatesByFieldAgent(@Param('fieldAssistantId') fieldAssistantId: string) {
     return this.trainingService.getCertificatesByFieldAssistant(fieldAssistantId);
   }
 
   @Get('certificates/by-user/:userId')
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
-  @RequirePermissions('TRAINING', 'VIEW', 'LIST')
+  @RequireAnyModulePermissions(
+    { moduleCode: 'TRAINING', anyOf: ['VIEW', 'LIST'] },
+    { moduleCode: 'INTERNAL_USER_MANAGEMENT', anyOf: ['VIEW', 'LIST', 'EDIT'] },
+  )
   certificatesByUser(@Param('userId') userId: string) {
     return this.trainingService.getCertificatesByUser(userId);
   }

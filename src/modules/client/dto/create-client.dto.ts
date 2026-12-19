@@ -6,7 +6,7 @@ import {
   Matches,
   ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ClientSettingsDto } from './client-settings.dto';
 
 export class CreateClientDto {
@@ -31,6 +31,13 @@ export class CreateClientDto {
   @IsString()
   @IsNotEmpty({ message: 'Nature of services is required' })
   natureOfServices: string;
+
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsEmail({}, { message: 'Please provide a valid sampler email address' })
+  @IsNotEmpty({ message: 'Sampler email is required' })
+  samplerEmail: string;
 
   // --- Communication Details ---
   @IsString()

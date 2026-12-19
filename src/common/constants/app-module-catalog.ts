@@ -194,6 +194,34 @@ export const APP_MODULE_CATALOG: AppModuleCatalogEntry[] = [
     sortOrder: 71,
     parentCode: 'GROUP_VERIFICATION',
   },
+  {
+    name: 'PV · Field Agent Assignment',
+    code: 'PV_ASSIGNMENT',
+    description: 'Assign / re-assign field agents to physical verification address cases',
+    sortOrder: 72,
+    parentCode: 'GROUP_VERIFICATION',
+  },
+  {
+    name: 'PV · Document Review',
+    code: 'PV_DOCUMENT_REVIEW',
+    description: 'Approve or reject physical verification documents (remark required)',
+    sortOrder: 73,
+    parentCode: 'GROUP_VERIFICATION',
+  },
+  {
+    name: 'PV · Case Review',
+    code: 'PV_CASE_REVIEW',
+    description: 'Approve or reject field agent address visit submissions',
+    sortOrder: 74,
+    parentCode: 'GROUP_VERIFICATION',
+  },
+  {
+    name: 'PV · Final Status & Report',
+    code: 'PV_FINAL_REPORT',
+    description: 'Set POSITIVE / NEGATIVE / REFER and generate the final client report',
+    sortOrder: 75,
+    parentCode: 'GROUP_VERIFICATION',
+  },
 
   {
     name: 'Field Agent',
@@ -248,7 +276,19 @@ export const PLATFORM_ONLY_MODULE_CODES = new Set([
   'PHYSICAL_VERIFICATION_TYPE',
   'PHYSICAL_VERIFICATION_SUB_CATEGORY',
   'PHYSICAL_PRODUCT',
+  'PV_ASSIGNMENT',
+  'PV_DOCUMENT_REVIEW',
+  'PV_CASE_REVIEW',
+  'PV_FINAL_REPORT',
 ]);
+
+/** PV workflow modules; roles that had VERIFICATION EDIT get them once when first created. */
+export const PV_WORKFLOW_MODULE_CODES = [
+  'PV_ASSIGNMENT',
+  'PV_DOCUMENT_REVIEW',
+  'PV_CASE_REVIEW',
+  'PV_FINAL_REPORT',
+] as const;
 
 /** Assignable (non-group) codes for Super Admin full access. */
 export const ASSIGNABLE_MODULE_CODES = APP_MODULE_CATALOG.filter(

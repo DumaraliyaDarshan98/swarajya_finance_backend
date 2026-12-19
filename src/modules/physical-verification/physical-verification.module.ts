@@ -28,6 +28,7 @@ import { NotificationModule } from '../notification/notification.module';
 import { PhysicalVerificationAutoAssignService } from './services/physical-verification-auto-assign.service';
 import { FieldAgentWorkMapService } from './services/field-agent-work-map.service';
 import { FieldAgentTrackingGateway } from './gateways/field-agent-tracking.gateway';
+import { PhysicalNotifyService } from './services/physical-notify.service';
 
 @Module({
   imports: [
@@ -65,6 +66,7 @@ import { FieldAgentTrackingGateway } from './gateways/field-agent-tracking.gatew
     PhysicalVerificationMisService,
     FieldAgentWorkMapService,
     FieldAgentTrackingGateway,
+    PhysicalNotifyService,
   ],
   exports: [
     PhysicalVerificationService,

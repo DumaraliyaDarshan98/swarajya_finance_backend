@@ -69,6 +69,20 @@ export class FieldAgentAttendance {
   @Column({ name: 'check_out_location_label', type: 'varchar', length: 500, nullable: true })
   checkOutLocationLabel: string | null;
 
+  /** MANUAL = agent checked out; AUTO_7PM = server auto check-out after 7 PM with no active case. */
+  @Column({ name: 'check_out_source', type: 'varchar', length: 20, nullable: true })
+  checkOutSource: 'MANUAL' | 'AUTO_7PM' | null;
+
+  /** Latest GPS fix reported by the agent app today. */
+  @Column({ name: 'last_latitude', type: 'decimal', precision: 10, scale: 7, nullable: true })
+  lastLatitude: string | null;
+
+  @Column({ name: 'last_longitude', type: 'decimal', precision: 10, scale: 7, nullable: true })
+  lastLongitude: string | null;
+
+  @Column({ name: 'last_location_at', type: 'datetime', nullable: true })
+  lastLocationAt: Date | null;
+
   @Column({ name: 'status', type: 'varchar', length: 20, default: 'Present' })
   status: AttendanceStatus;
 

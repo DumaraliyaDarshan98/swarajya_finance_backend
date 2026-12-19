@@ -5,6 +5,7 @@ import { SuperAdminSettingsModule } from '../super-admin-settings/super-admin-se
 import { NotificationService } from './services/notification.service';
 import { UserNotification } from './entities/user-notification.entity';
 import { NotificationsController } from './controllers/notifications.controller';
+import { NotificationsGateway } from './gateways/notifications.gateway';
 
 @Module({
   imports: [
@@ -13,7 +14,7 @@ import { NotificationsController } from './controllers/notifications.controller'
     SuperAdminSettingsModule,
   ],
   controllers: [NotificationsController],
-  providers: [NotificationService],
-  exports: [NotificationService],
+  providers: [NotificationService, NotificationsGateway],
+  exports: [NotificationService, NotificationsGateway],
 })
 export class NotificationModule {}

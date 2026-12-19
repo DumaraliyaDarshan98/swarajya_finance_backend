@@ -24,7 +24,12 @@ import {
   ATTENDANCE_UPLOAD_DIR,
   FieldAgentAttendanceService,
 } from '../services/field-agent-attendance.service';
-import { CheckInAttendanceDto, CheckOutAttendanceDto, ListAttendanceQueryDto } from '../dto/attendance.dto';
+import {
+  CheckInAttendanceDto,
+  CheckOutAttendanceDto,
+  ListAttendanceQueryDto,
+  PingLocationDto,
+} from '../dto/attendance.dto';
 
 type AuthedReq = { user: { role: Role; sub?: string } };
 
@@ -104,6 +109,13 @@ export class FieldAgentAttendanceController {
   @Roles(Role.FIELD_AGENT)
   checkOut(@Body() dto: CheckOutAttendanceDto, @Request() req: AuthedReq) {
     return this.service.checkOut(req.user.sub!, dto);
+  }
+
+  @Post('me/location-ping')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.FIELD_AGENT)
+  pingLocation(@Body() dto: PingLocationDto, @Request() req: AuthedReq) {
+    return this.service.pingLocation(req.user.sub!, dto);
   }
 
   @Get('admin')

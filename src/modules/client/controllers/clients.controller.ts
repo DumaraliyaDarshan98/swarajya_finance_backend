@@ -20,7 +20,10 @@ import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
-import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
+import {
+  RequireAnyModulePermissions,
+  RequirePermissions,
+} from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 
 @Controller('clients')
@@ -43,7 +46,12 @@ export class ClientsController {
   @Get()
   @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
-  @RequirePermissions('CLIENT_MANAGEMENT', 'VIEW', 'LIST')
+  @RequireAnyModulePermissions(
+    { moduleCode: 'CLIENT_MANAGEMENT', anyOf: ['VIEW', 'LIST'] },
+    { moduleCode: 'VERIFICATION', anyOf: ['VIEW', 'LIST', 'ADD'] },
+    { moduleCode: 'FIELD_AGENT', anyOf: ['VIEW', 'LIST', 'ADD', 'EDIT'] },
+    { moduleCode: 'INTERNAL_USER_MANAGEMENT', anyOf: ['VIEW', 'LIST', 'ADD', 'EDIT'] },
+  )
   list(@Query() query: ListClientsQueryDto, @Request() req: any) {
     return this.service.findAll(query, req.user);
   }

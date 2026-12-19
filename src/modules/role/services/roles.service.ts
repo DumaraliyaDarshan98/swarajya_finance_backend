@@ -21,6 +21,7 @@ import { Role as RoleEnum } from '../../../common/enums/role.enum';
 import {
   APP_MODULE_CATALOG,
   PLATFORM_ONLY_MODULE_CODES,
+  PV_WORKFLOW_MODULE_CODES,
 } from '../../../common/constants/app-module-catalog';
 import { randomUUID } from 'crypto';
 
@@ -437,8 +438,10 @@ export class RolesService {
     }
 
     // Pass 2: insert missing codes.
+    const inserted: string[] = [];
     for (const entry of APP_MODULE_CATALOG) {
       if (byCode.has(entry.code)) continue;
+      inserted.push(entry.code);
       const created = this.moduleRepo.create({
         id: randomUUID(),
         name: entry.name,
@@ -453,6 +456,48 @@ export class RolesService {
     }
 
     await this.backfillAttendanceLeaveFromInternalUserMgmt(byCode);
+    const newPvModules = PV_WORKFLOW_MODULE_CODES.filter((c) => inserted.includes(c));
+    if (newPvModules.length) {
+      await this.backfillPvWorkflowFromVerification(byCode, newPvModules);
+    }
+  }
+
+  /**
+   * Runs only when PV workflow modules are first created: roles that could already
+   * edit VERIFICATION (and so assign / review / complete) keep that ability.
+   */
+  private async backfillPvWorkflowFromVerification(
+    byCode: Map<string, AppModule>,
+    codes: readonly string[],
+  ): Promise<void> {
+    const verification = byCode.get('VERIFICATION');
+    if (!verification) return;
+    const editRows = await this.rolePermissionRepo.find({
+      where: { moduleId: verification.id, permission: Permission.EDIT },
+    });
+    const roleIds = [...new Set(editRows.map((r) => r.roleId))];
+    for (const roleId of roleIds) {
+      for (const code of codes) {
+        const target = byCode.get(code);
+        if (!target) continue;
+        const existing = await this.rolePermissionRepo.find({
+          where: { roleId, moduleId: target.id },
+        });
+        const have = new Set(existing.map((e) => e.permission));
+        const missing = [Permission.VIEW, Permission.LIST, Permission.EDIT].filter(
+          (p) => !have.has(p),
+        );
+        if (!missing.length) continue;
+        await this.rolePermissionRepo.insert(
+          missing.map((permission) => ({
+            id: randomUUID(),
+            roleId,
+            moduleId: target.id,
+            permission,
+          })) as Parameters<typeof this.rolePermissionRepo.insert>[0],
+        );
+      }
+    }
   }
 
   /**

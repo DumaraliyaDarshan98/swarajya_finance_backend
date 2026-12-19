@@ -78,10 +78,11 @@ export function scoreFormAnswers(
         ? normalizeList(answers?.[field.id])
         : [normalizeScalar(answers?.[field.id])].filter(Boolean);
 
+    // Checkbox: the exact set of correct options. Select / radio: any option marked correct.
     const ok =
       field.type === 'checkbox'
         ? given.length === expected.length && given.every((v, i) => v === expected[i])
-        : given.length === 1 && given[0] === expected[0];
+        : given.length === 1 && expected.includes(given[0]);
 
     details[field.id] = ok;
     if (ok) matched += 1;

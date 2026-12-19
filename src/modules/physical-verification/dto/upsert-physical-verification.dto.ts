@@ -1,12 +1,24 @@
 import {
+  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsIn,
+  IsLatitude,
+  IsLongitude,
+  IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import {
+  PHYSICAL_FINAL_STATUSES,
+  type PhysicalFinalStatus,
+} from '../entities/physical-verification.entity';
+
+export const MAX_ADDRESSES_PER_PARTY = 10;
 
 class AddressBlockDto {
   @IsOptional() @IsString() flatPlotNo?: string;
@@ -17,6 +29,20 @@ class AddressBlockDto {
   @IsOptional() @IsString() pincode?: string;
   @IsOptional() @IsString() businessName?: string;
   @IsOptional() @IsString() address?: string;
+}
+
+/** residential / office mirror; older records echo the address-list key and type, which are ignored. */
+class LegacyAddressBlockDto extends AddressBlockDto {
+  @IsOptional() @IsString() key?: string;
+  @IsOptional() @IsString() addressType?: string;
+}
+
+class PartyAddressDto extends AddressBlockDto {
+  @IsString() key!: string;
+  @IsIn(['RESIDENTIAL', 'OFFICE']) addressType!: 'RESIDENTIAL' | 'OFFICE';
+  /** Optional pinned location (map pick / GPS); preferred over geocoding for 500 m grouping. */
+  @IsOptional() @Type(() => Number) @IsLatitude() latitude?: number;
+  @IsOptional() @Type(() => Number) @IsLongitude() longitude?: number;
 }
 
 class PartyDetailsDto {
@@ -31,8 +57,16 @@ class PartyDetailsDto {
   @IsOptional() @IsString() secondaryEmail?: string;
   @IsOptional() @IsBoolean() hasResidentialAddress?: boolean;
   @IsOptional() @IsBoolean() hasOfficeAddress?: boolean;
-  @IsOptional() @ValidateNested() @Type(() => AddressBlockDto) residential?: AddressBlockDto;
-  @IsOptional() @ValidateNested() @Type(() => AddressBlockDto) office?: AddressBlockDto;
+  @IsOptional() @ValidateNested() @Type(() => LegacyAddressBlockDto) residential?: LegacyAddressBlockDto;
+  @IsOptional() @ValidateNested() @Type(() => LegacyAddressBlockDto) office?: LegacyAddressBlockDto;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_ADDRESSES_PER_PARTY, {
+    message: `A maximum of ${MAX_ADDRESSES_PER_PARTY} addresses is allowed per applicant / co-applicant`,
+  })
+  @ValidateNested({ each: true })
+  @Type(() => PartyAddressDto)
+  addresses?: PartyAddressDto[];
 }
 
 class DocumentTypeVerificationDto {
@@ -41,11 +75,13 @@ class DocumentTypeVerificationDto {
   @IsOptional() @IsString() remark?: string;
   @IsOptional() @IsString() fileName?: string;
   @IsOptional() @IsString() fileUrl?: string;
+  @IsOptional() @IsString() addressKey?: string | null;
 }
 
 class CompleteRemarkItemDto {
   @IsOptional() @IsString() title?: string;
   @IsOptional() @IsString() remark?: string;
+  @IsOptional() @IsString() addressKey?: string | null;
 }
 
 class VerificationSelectionDto {
@@ -118,6 +154,15 @@ export class UpsertPhysicalVerificationDto {
   @IsOptional()
   @IsIn(['HIGH', 'MEDIUM', 'LOW'])
   priority?: 'HIGH' | 'MEDIUM' | 'LOW';
+
+  @IsOptional()
+  @IsIn(['DOCUMENT', 'FIELD', 'FIELD_AND_DOCUMENT'])
+  verificationMode?: 'DOCUMENT' | 'FIELD' | 'FIELD_AND_DOCUMENT';
+
+  /** Platform staff only, on create: target client. Ignored for client users and on update. */
+  @IsOptional()
+  @IsUUID('all')
+  clientId?: string;
 }
 
 export class SubmitPhysicalVerificationDto {
@@ -126,13 +171,59 @@ export class SubmitPhysicalVerificationDto {
   status?: 'IN_PROGRESS';
 }
 
+export const CASE_STATUS_OPTIONS = [
+  'DRAFT',
+  'IN_PROGRESS',
+  'AGENT_ASSIGNED',
+  'AGENT_SUBMITTED',
+  'REPORT_GENERATED',
+  'REJECTED',
+  'ON_HOLD',
+  'CANCEL',
+] as const;
+
 export class UpdatePhysicalCaseStatusDto {
-  @IsIn(['IN_PROGRESS', 'ON_HOLD', 'CANCEL', 'REJECTED'])
-  status!: 'IN_PROGRESS' | 'ON_HOLD' | 'CANCEL' | 'REJECTED';
+  @IsIn(CASE_STATUS_OPTIONS as unknown as string[])
+  status!: (typeof CASE_STATUS_OPTIONS)[number];
 
   @IsOptional()
   @IsString()
   note?: string;
+}
+
+export class ReviewPhysicalDocumentDto {
+  @IsIn(['APPROVED', 'REJECTED'])
+  status!: 'APPROVED' | 'REJECTED';
+
+  @IsString({ message: 'Review remark is required' })
+  @IsNotEmpty({ message: 'Review remark is required' })
+  @MaxLength(2000)
+  note!: string;
+}
+
+export class SetPhysicalFinalStatusDto {
+  @IsIn(PHYSICAL_FINAL_STATUSES as unknown as string[], {
+    message: 'Final status must be POSITIVE, NEGATIVE or REFER',
+  })
+  finalStatus!: PhysicalFinalStatus;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  remark?: string;
+}
+
+export class CompletePhysicalVerificationDto {
+  @IsOptional()
+  @IsIn(PHYSICAL_FINAL_STATUSES as unknown as string[], {
+    message: 'Final status must be POSITIVE, NEGATIVE or REFER',
+  })
+  finalStatus?: PhysicalFinalStatus;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  remark?: string;
 }
 
 export class UpdatePhysicalPriorityDto {

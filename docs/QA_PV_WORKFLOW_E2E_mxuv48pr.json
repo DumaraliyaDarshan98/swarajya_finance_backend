@@ -1,0 +1,737 @@
+{
+  "run": "mxuv48pr",
+  "base": "http://localhost:3200/api",
+  "requestPrefix": "QA-TEST-PVE2E-MXUV48PR",
+  "pass": 87,
+  "fail": 14,
+  "ids": {
+    "users": {
+      "t1": "1f53cfb7-c510-478a-b57a-9312f4ba3e31",
+      "s1": "df7655a6-a017-409c-bdd2-8cfd98560e1b",
+      "s2": "d5531792-70aa-4780-a903-9aa1c4ca2659",
+      "v1": "61b6ec8a-e98d-41f2-a1d0-39002d579147",
+      "f1": "e00df9ac-73f0-4497-97e4-1c230c3e91d9",
+      "f2": "b0ca67b4-c007-43f9-866f-058e7d13342b"
+    },
+    "clients": {
+      "c1": "e2e80439-4ad7-44ac-8305-4128c76d9487",
+      "c2": "9dd7ab75-f712-414d-a7c9-2e4fe5b3ec9a",
+      "c3": "52930687-4dee-4323-bd1f-599bd2106665"
+    },
+    "cases": {
+      "C1-SINGLE": "f620fbeb-a550-4c47-9b40-4fd109eb2059",
+      "C2-CASE": "e6b4b0d8-4e6c-41aa-99b1-7343223877ab",
+      "C1-TEN": "5017f7c8-61df-4e6b-ac78-3bfae5116f9a",
+      "C1-MULTI": "e3d470a5-a279-44e8-8248-2d2defe757df"
+    }
+  },
+  "results": [
+    {
+      "scenario": "Setup",
+      "id": "SETUP-SA",
+      "title": "Super Admin login",
+      "status": "PASS",
+      "detail": "Login successful"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-ROLE",
+      "title": "Create sampler role with all PV permissions",
+      "status": "PASS",
+      "detail": "missing modules: none"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-ROLE-VIEW",
+      "title": "Create view-only PV role",
+      "status": "PASS",
+      "detail": "Role created successfully"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-C1",
+      "title": "Create client C1 (sampler s1)",
+      "status": "PASS",
+      "detail": "Client created successfully"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-C2",
+      "title": "Create client C2 (sampler s2)",
+      "status": "PASS",
+      "detail": "Client created successfully"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-C3",
+      "title": "Create client C3 (sampler s2)",
+      "status": "PASS",
+      "detail": "Client created successfully"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-STAFF",
+      "title": "Create T1, S1 (→T1, C1), S2 (→T1, C2+C3), V1 (view-only)",
+      "status": "PASS",
+      "detail": "ok | ok | ok | ok"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-FA",
+      "title": "Seed F1 (→S1) and F2 (→S2)",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-LOGIN-T1",
+      "title": "T1 login",
+      "status": "PASS",
+      "detail": "INTERNAL_USER"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-LOGIN-S1",
+      "title": "S1 login",
+      "status": "PASS",
+      "detail": "INTERNAL_USER"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-LOGIN-S2",
+      "title": "S2 login",
+      "status": "PASS",
+      "detail": "INTERNAL_USER"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-LOGIN-V1",
+      "title": "V1 login",
+      "status": "PASS",
+      "detail": "INTERNAL_USER"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-LOGIN-F1",
+      "title": "F1 login",
+      "status": "PASS",
+      "detail": "FIELD_AGENT"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-LOGIN-F2",
+      "title": "F2 login",
+      "status": "PASS",
+      "detail": "FIELD_AGENT"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-LOGIN-C1",
+      "title": "C1 login",
+      "status": "PASS",
+      "detail": "CLIENT_ADMIN"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-LOGIN-C2",
+      "title": "C2 login",
+      "status": "PASS",
+      "detail": "CLIENT_ADMIN"
+    },
+    {
+      "scenario": "Setup",
+      "id": "SETUP-LOGIN-C3",
+      "title": "C3 login",
+      "status": "PASS",
+      "detail": "CLIENT_ADMIN"
+    },
+    {
+      "scenario": "1. Attendance",
+      "id": "ATT-CHECKIN-F1",
+      "title": "F1 checks in with GPS",
+      "status": "FAIL",
+      "detail": "Selfie photo is required"
+    },
+    {
+      "scenario": "1. Attendance",
+      "id": "ATT-CHECKIN-F2",
+      "title": "F2 checks in with GPS",
+      "status": "FAIL",
+      "detail": "Selfie photo is required"
+    },
+    {
+      "scenario": "1. Attendance",
+      "id": "ATT-COORDS",
+      "title": "Check-in latitude/longitude stored",
+      "status": "FAIL",
+      "detail": "no row"
+    },
+    {
+      "scenario": "1. Attendance",
+      "id": "ATT-DUP",
+      "title": "Second check-in the same day is rejected",
+      "status": "PASS",
+      "detail": "400 Selfie photo is required"
+    },
+    {
+      "scenario": "1. Attendance",
+      "id": "ATT-PING",
+      "title": "Location ping accepted",
+      "status": "PASS",
+      "detail": "201 No open attendance for today"
+    },
+    {
+      "scenario": "1. Attendance",
+      "id": "ATT-PING-VALIDATE",
+      "title": "Invalid latitude rejected",
+      "status": "PASS",
+      "detail": "400"
+    },
+    {
+      "scenario": "2. Draft isolation",
+      "id": "DRAFT-CREATE",
+      "title": "Client C1 creates a draft",
+      "status": "PASS",
+      "detail": "Physical verification created successfully"
+    },
+    {
+      "scenario": "2. Draft isolation",
+      "id": "DRAFT-HIDDEN-S1",
+      "title": "Sampler S1 cannot open C1's unsubmitted draft",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "scenario": "2. Draft isolation",
+      "id": "DRAFT-HIDDEN-LIST",
+      "title": "Draft not in S1's list",
+      "status": "PASS",
+      "detail": "rows=0"
+    },
+    {
+      "scenario": "2. Draft isolation",
+      "id": "DRAFT-OWNER",
+      "title": "Client C1 can open its own draft",
+      "status": "PASS",
+      "detail": "200"
+    },
+    {
+      "scenario": "2. Draft isolation",
+      "id": "DRAFT-EDIT",
+      "title": "Client can edit while in draft",
+      "status": "PASS",
+      "detail": "Physical verification updated successfully"
+    },
+    {
+      "scenario": "3. Submit + auto-assign",
+      "id": "SUBMIT-PARALLEL",
+      "title": "Two simultaneous submits both answer without error",
+      "status": "PASS",
+      "detail": "201 \"Submitted. Some visits need manual field agent assignment.\" | 201 \"Request already submitted\""
+    },
+    {
+      "scenario": "3. Submit + auto-assign",
+      "id": "SUBMIT-ONE-VISIT",
+      "title": "Single address → exactly one visit (no duplicates from the race)",
+      "status": "PASS",
+      "detail": "visits=1"
+    },
+    {
+      "scenario": "3. Submit + auto-assign",
+      "id": "AUTO-ASSIGN-HIERARCHY",
+      "title": "Auto-assigned to F1 (S1's agent), never F2",
+      "status": "FAIL",
+      "detail": "assigned=none"
+    },
+    {
+      "scenario": "3. Submit + auto-assign",
+      "id": "SUBMIT-STATUS",
+      "title": "Parent status follows assignment (ASSIGNED / AGENT_ASSIGNED when auto-assigned)",
+      "status": "PASS",
+      "detail": "status=IN_PROGRESS submittedAt=2026-12-19T14:52:26.000Z"
+    },
+    {
+      "scenario": "3. Submit + auto-assign",
+      "id": "NOTIFY-SAMPLER",
+      "title": "Sampler S1 gets exactly one in-app \"submitted\" notification",
+      "status": "FAIL",
+      "detail": "matching=0 total=1"
+    },
+    {
+      "scenario": "3. Submit + auto-assign",
+      "id": "NOTIFY-NOT-S2",
+      "title": "Sampler S2 (other clients) is not notified",
+      "status": "PASS",
+      "detail": "s2=0"
+    },
+    {
+      "scenario": "3. Submit + auto-assign",
+      "id": "RESUBMIT-SAFE",
+      "title": "Re-submitting does not wipe the agent assignment",
+      "status": "PASS",
+      "detail": "201 \"Request already submitted\""
+    },
+    {
+      "scenario": "3. Submit + auto-assign",
+      "id": "LOCK-AFTER-SUBMIT",
+      "title": "Client edit after submit does not change applicant details",
+      "status": "PASS",
+      "detail": "400 name=PVE Single Applicant Edited"
+    },
+    {
+      "scenario": "4. Client isolation",
+      "id": "ISO-C1-GET-C2",
+      "title": "C1 cannot open C2's case",
+      "status": "PASS",
+      "detail": "403"
+    },
+    {
+      "scenario": "4. Client isolation",
+      "id": "ISO-C3-GET-C1",
+      "title": "C3 cannot open C1's case",
+      "status": "PASS",
+      "detail": "403"
+    },
+    {
+      "scenario": "4. Client isolation",
+      "id": "ISO-C1-LIST",
+      "title": "C1's list contains only C1 cases",
+      "status": "PASS",
+      "detail": "rows=1 leaked=0"
+    },
+    {
+      "scenario": "4. Client isolation",
+      "id": "ISO-C1-FORGED-FILTER",
+      "title": "C1 passing clientId=C2 still sees no C2 cases",
+      "status": "PASS",
+      "detail": "rows=1"
+    },
+    {
+      "scenario": "5. Hierarchy scoping",
+      "id": "HIER-S1-NO-C2",
+      "title": "S1 cannot open C2's case",
+      "status": "PASS",
+      "detail": "403"
+    },
+    {
+      "scenario": "5. Hierarchy scoping",
+      "id": "HIER-S2-NO-C1",
+      "title": "S2 cannot open C1's case",
+      "status": "PASS",
+      "detail": "403"
+    },
+    {
+      "scenario": "5. Hierarchy scoping",
+      "id": "HIER-S2-C2",
+      "title": "S2 can open C2's case",
+      "status": "PASS",
+      "detail": "200"
+    },
+    {
+      "scenario": "5. Hierarchy scoping",
+      "id": "HIER-T1-BOTH",
+      "title": "T1 can open both C1 and C2 cases",
+      "status": "PASS",
+      "detail": "200/200"
+    },
+    {
+      "scenario": "5. Hierarchy scoping",
+      "id": "HIER-S1-LIST",
+      "title": "S1's list has C1 cases only",
+      "status": "PASS",
+      "detail": "rows=1"
+    },
+    {
+      "scenario": "5. Hierarchy scoping",
+      "id": "HIER-S1-ASSIGN-F2",
+      "title": "S1 cannot assign S2's agent F2",
+      "status": "PASS",
+      "detail": "400 You do not have access to this user within your reporting hierarchy"
+    },
+    {
+      "scenario": "5. Hierarchy scoping",
+      "id": "HIER-F2-NO-VISIT",
+      "title": "F2 cannot open F1's visit",
+      "status": "PASS",
+      "detail": "403"
+    },
+    {
+      "scenario": "6. Permissions",
+      "id": "PERM-V1-VIEW",
+      "title": "View-only user can open a case in scope",
+      "status": "PASS",
+      "detail": "200"
+    },
+    {
+      "scenario": "6. Permissions",
+      "id": "PERM-V1-ASSIGN",
+      "title": "View-only user cannot assign (no PV_ASSIGNMENT)",
+      "status": "PASS",
+      "detail": "403 Missing permission EDIT on PV_ASSIGNMENT"
+    },
+    {
+      "scenario": "6. Permissions",
+      "id": "PERM-V1-FINAL",
+      "title": "View-only user cannot set final status (no PV_FINAL_REPORT)",
+      "status": "PASS",
+      "detail": "403"
+    },
+    {
+      "scenario": "6. Permissions",
+      "id": "PERM-CLIENT-TEAM",
+      "title": "Client cannot read team overview",
+      "status": "PASS",
+      "detail": "403"
+    },
+    {
+      "scenario": "6. Permissions",
+      "id": "PERM-CLIENT-ASSIGN",
+      "title": "Client cannot assign agents",
+      "status": "PASS",
+      "detail": "403"
+    },
+    {
+      "scenario": "6. Permissions",
+      "id": "PERM-AGENT-APPROVE",
+      "title": "Field agent cannot approve visits",
+      "status": "PASS",
+      "detail": "403"
+    },
+    {
+      "scenario": "7. Addresses + grouping",
+      "id": "ADDR-MAX-10",
+      "title": "11 addresses for one person rejected",
+      "status": "PASS",
+      "detail": "400 applicant.A maximum of 10 addresses is allowed per applicant / co-applicant"
+    },
+    {
+      "scenario": "7. Addresses + grouping",
+      "id": "ADDR-10-OK",
+      "title": "10 addresses accepted",
+      "status": "PASS",
+      "detail": "Physical verification created successfully"
+    },
+    {
+      "scenario": "7. Addresses + grouping",
+      "id": "GROUP-CREATE",
+      "title": "Multi-address FIELD_AND_DOCUMENT case created by C1",
+      "status": "PASS",
+      "detail": "Physical verification created successfully"
+    },
+    {
+      "scenario": "7. Addresses + grouping",
+      "id": "GROUP-VISITS",
+      "title": "4 addresses (2 within 500 m) → 3 visits",
+      "status": "PASS",
+      "detail": "visits=3 Submitted with 3 field visit(s). Assign field agents from the case details page."
+    },
+    {
+      "scenario": "7. Addresses + grouping",
+      "id": "GROUP-PROXIMITY",
+      "title": "Applicant + co-applicant homes ~200 m apart share one visit",
+      "status": "PASS",
+      "detail": "distance=200 m parties=Applicant · Residential 1, Co-applicant · Residential 1"
+    },
+    {
+      "scenario": "7. Addresses + grouping",
+      "id": "GROUP-FAR-SEPARATE",
+      "title": "Address ~6 km away stays a separate visit",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "scenario": "7. Addresses + grouping",
+      "id": "GROUP-TYPE-SEPARATE",
+      "title": "Office at the same spot as a home stays its own visit",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "scenario": "7. Addresses + grouping",
+      "id": "GROUP-COORDS",
+      "title": "Visits carry pinned coordinates for routing",
+      "status": "FAIL",
+      "detail": ""
+    },
+    {
+      "scenario": "7. Addresses + grouping",
+      "id": "MULTI-NO-AUTO",
+      "title": "Multiple addresses → nothing auto-assigned",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "scenario": "7. Addresses + grouping",
+      "id": "STATUS-SAMPLER-REVIEW",
+      "title": "Nothing assigned → status IN_PROGRESS (Sampler Review)",
+      "status": "PASS",
+      "detail": "IN_PROGRESS"
+    },
+    {
+      "scenario": "8. Assignment",
+      "id": "ASSIGN-S1-F1",
+      "title": "S1 assigns F1 to the first visit",
+      "status": "PASS",
+      "detail": "Visit agent assigned successfully"
+    },
+    {
+      "scenario": "8. Assignment",
+      "id": "STATUS-PARTIAL",
+      "title": "One of three visits assigned → PARTIAL_ASSIGNED",
+      "status": "PASS",
+      "detail": "PARTIAL_ASSIGNED"
+    },
+    {
+      "scenario": "8. Assignment",
+      "id": "BUCKET-PARTIAL",
+      "title": "Case appears in the Partial Assign bucket list",
+      "status": "PASS",
+      "detail": "rows=1"
+    },
+    {
+      "scenario": "8. Assignment",
+      "id": "ASSIGN-SAME-NOOP",
+      "title": "Assigning the same agent again keeps the assignment",
+      "status": "PASS",
+      "detail": "201 Visit is already assigned to this field agent status=AGENT_ASSIGNED"
+    },
+    {
+      "scenario": "8. Assignment",
+      "id": "ASSIGN-RACE",
+      "title": "Simultaneous assignment ends with exactly one agent, matching a successful call",
+      "status": "PASS",
+      "detail": "f1=201 f2=201 final=F2"
+    },
+    {
+      "scenario": "8. Assignment",
+      "id": "STATUS-ON-FIELD",
+      "title": "All visits assigned → ASSIGNED (On Field)",
+      "status": "PASS",
+      "detail": "ASSIGNED"
+    },
+    {
+      "scenario": "9. Agent list + ETA",
+      "id": "AGENT-LIST",
+      "title": "F1 sees its assigned visits (single + multi cases)",
+      "status": "FAIL",
+      "detail": "rows=3"
+    },
+    {
+      "scenario": "9. Agent list + ETA",
+      "id": "AGENT-LIST-ONLY-MINE",
+      "title": "F1 list contains only visits assigned to F1",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "scenario": "9. Agent list + ETA",
+      "id": "AGENT-F2-EMPTY",
+      "title": "F2 sees none of F1's visits",
+      "status": "PASS",
+      "detail": "rows=0"
+    },
+    {
+      "scenario": "9. Agent list + ETA",
+      "id": "ETA-ROUTE",
+      "title": "Route API returns distance, and an ETA when road routing is available",
+      "status": "PASS",
+      "detail": "source=OSRM km=6.3 min=7"
+    },
+    {
+      "scenario": "9. Agent list + ETA",
+      "id": "ETA-VALIDATE",
+      "title": "Route API rejects invalid coordinates",
+      "status": "PASS",
+      "detail": "400"
+    },
+    {
+      "scenario": "10. Visit review",
+      "id": "AGENT-SUBMIT",
+      "title": "F1 starts trip, ends trip and submits every visit",
+      "status": "PASS",
+      "detail": "3/3"
+    },
+    {
+      "scenario": "10. Visit review",
+      "id": "STATUS-SUBMITTED",
+      "title": "Parent rolls up to AGENT_SUBMITTED (or APPROVED when scoring auto-approves)",
+      "status": "PASS",
+      "detail": "AGENT_SUBMITTED"
+    },
+    {
+      "scenario": "10. Visit review",
+      "id": "BUCKET-CASE-REVIEW",
+      "title": "Case is in the Pending Case Review bucket",
+      "status": "PASS",
+      "detail": "rows=1"
+    },
+    {
+      "scenario": "10. Visit review",
+      "id": "VISIT-REJECT",
+      "title": "S1 rejects one visit with a reason",
+      "status": "PASS",
+      "detail": "Visit rejected successfully"
+    },
+    {
+      "scenario": "10. Visit review",
+      "id": "STATUS-REVISIT",
+      "title": "A rejected visit → parent REJECTED (Revisit)",
+      "status": "PASS",
+      "detail": "REJECTED"
+    },
+    {
+      "scenario": "10. Visit review",
+      "id": "VISIT-REJECT-NOTIFY",
+      "title": "F1 is notified about the rejection",
+      "status": "PASS",
+      "detail": "n=1"
+    },
+    {
+      "scenario": "10. Visit review",
+      "id": "VISIT-HISTORY",
+      "title": "Rejection is written to the case history with the visit id",
+      "status": "PASS",
+      "detail": "logs=22"
+    },
+    {
+      "scenario": "10. Visit review",
+      "id": "VISIT-RESUBMIT",
+      "title": "F1 revisits and re-submits the rejected visit",
+      "status": "FAIL",
+      "detail": "start-trip: Trip can only be started for newly assigned visits"
+    },
+    {
+      "scenario": "10. Visit review",
+      "id": "VISIT-APPROVE-ALL",
+      "title": "S1 approves every visit → parent APPROVED (Ready for Report)",
+      "status": "FAIL",
+      "detail": "2/3 status=REJECTED"
+    },
+    {
+      "scenario": "11. Document review",
+      "id": "DOC-APPROVE-NO-REMARK",
+      "title": "Approving a document without a remark is rejected",
+      "status": "PASS",
+      "detail": "400 note must be shorter than or equal to 2000 characters; Review remark is required; Review remark is required"
+    },
+    {
+      "scenario": "11. Document review",
+      "id": "DOC-REJECT-BLANK",
+      "title": "Rejecting with a blank remark is rejected",
+      "status": "PASS",
+      "detail": "400 Please give a reason when rejecting a document"
+    },
+    {
+      "scenario": "11. Document review",
+      "id": "DOC-S2-BLOCKED",
+      "title": "S2 cannot review C1's documents",
+      "status": "PASS",
+      "detail": "403"
+    },
+    {
+      "scenario": "11. Document review",
+      "id": "DOC-BLOCKS-REPORT",
+      "title": "Report cannot be generated while documents are unreviewed",
+      "status": "PASS",
+      "detail": "400 All address visits must be approved before generating report"
+    },
+    {
+      "scenario": "11. Document review",
+      "id": "DOC-APPROVE",
+      "title": "Both documents approved with remarks",
+      "status": "PASS",
+      "detail": "Document approved | Document approved"
+    },
+    {
+      "scenario": "11. Document review",
+      "id": "DOC-CLIENT-SEES",
+      "title": "Client sees review status and remark",
+      "status": "PASS",
+      "detail": "[[\"APPROVED\",\"Bill matches address\"],[\"APPROVED\",\"PAN verified\"]]"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "FINAL-REQUIRED",
+      "title": "Report generation without a final status is rejected",
+      "status": "PASS",
+      "detail": "400 Select the final status (Positive, Negative or Refer) before generating the report"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "FINAL-VALIDATE",
+      "title": "Unknown final status rejected",
+      "status": "PASS",
+      "detail": "400"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "FINAL-SET",
+      "title": "Final status saved and changed (POSITIVE → REFER)",
+      "status": "PASS",
+      "detail": "Final status set to POSITIVE | Final status set to REFER"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "FINAL-HISTORY",
+      "title": "Each final status change is in the history",
+      "status": "PASS",
+      "detail": "entries=2"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "REPORT-GENERATE",
+      "title": "S1 generates the report using the saved final status",
+      "status": "FAIL",
+      "detail": "400 All address visits must be approved before generating report"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "REPORT-STATUS",
+      "title": "Case is REPORT_GENERATED",
+      "status": "FAIL",
+      "detail": "REJECTED"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "REPORT-FINAL",
+      "title": "Client report shows final status REFER with remark and who set it",
+      "status": "FAIL",
+      "detail": "{}"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "FINAL-LOCKED",
+      "title": "Final status cannot change after the report",
+      "status": "FAIL",
+      "detail": "200 Final status set to NEGATIVE"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "DASH-BUCKETS",
+      "title": "S1 stats return bucket counts",
+      "status": "FAIL",
+      "detail": "{\"DRAFT\":0,\"SUBMITTED\":1,\"IN_PROGRESS\":1,\"SAMPLER_REVIEW\":1,\"PENDING_ASSIGNMENT\":1,\"PARTIAL_ASSIGN\":0,\"ON_FIELD\":0,\"PENDING_CASE_REVIEW\":0,\"READY_FOR_REPORT\":0,\"REVISIT\":1,\"COMPLETED\":0,\"ON_HOLD\":0,\"CANCELLED\":0}"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "DASH-CLIENT-SCOPED",
+      "title": "C2's stats do not count C1's completed case",
+      "status": "PASS",
+      "detail": "{\"DRAFT\":0,\"SUBMITTED\":1,\"IN_PROGRESS\":0,\"SAMPLER_REVIEW\":1,\"PENDING_ASSIGNMENT\":1,\"PARTIAL_ASSIGN\":0,\"ON_FIELD\":0,\"PENDING_CASE_REVIEW\":0,\"READY_FOR_REPORT\":0,\"REVISIT\":0,\"COMPLETED\":0,\"ON_HOLD\":0,\"CANCELLED\":0}"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "TEAM-T1",
+      "title": "T1 team overview lists S1, S2, F1 and F2",
+      "status": "PASS",
+      "detail": "samplers=3 agents=2"
+    },
+    {
+      "scenario": "12. Final status + report",
+      "id": "TEAM-S1",
+      "title": "S1's team overview shows F1 but not F2",
+      "status": "PASS",
+      "detail": "agents=1"
+    }
+  ]
+}

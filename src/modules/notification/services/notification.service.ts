@@ -1,4 +1,4 @@
-import { HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { MailService } from '../../mail/services/mail.service';
@@ -8,6 +8,7 @@ import {
   UserNotification,
 } from '../entities/user-notification.entity';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
+import { NotificationsGateway } from '../gateways/notifications.gateway';
 
 export interface NotificationPayload {
   /** Persist in-app notification for this user id */
@@ -24,15 +25,20 @@ export interface NotificationPayload {
   ctaLabel?: string;
   details?: string;
   icon?: NotificationIcon;
+  /** When set, the same key for the same user is delivered (in-app and email) only once. */
+  dedupeKey?: string;
 }
 
 @Injectable()
 export class NotificationService {
+  private readonly logger = new Logger(NotificationService.name);
+
   constructor(
     private readonly mailService: MailService,
     private readonly superAdminSettingsService: SuperAdminSettingsService,
     @InjectRepository(UserNotification)
     private readonly repo: Repository<UserNotification>,
+    private readonly gateway: NotificationsGateway,
   ) {}
 
   /**
@@ -40,7 +46,7 @@ export class NotificationService {
    */
   async sendSystemNotification(payload: NotificationPayload): Promise<void> {
     if (payload.userId) {
-      await this.createInApp({
+      const created = await this.createInApp({
         userId: payload.userId,
         title: payload.title || payload.subject,
         body:
@@ -50,7 +56,9 @@ export class NotificationService {
             : payload.subject),
         icon: payload.icon || 'info',
         ctaUrl: payload.ctaUrl || payload.data?.ctaUrl || null,
+        dedupeKey: payload.dedupeKey ?? null,
       });
+      if (payload.dedupeKey && !created.isNew) return;
     }
 
     const settings =
@@ -104,16 +112,74 @@ export class NotificationService {
     body: string;
     icon?: NotificationIcon;
     ctaUrl?: string | null;
-  }): Promise<UserNotification> {
+    dedupeKey?: string | null;
+  }): Promise<UserNotification & { isNew: boolean }> {
+    const dedupeKey = input.dedupeKey?.trim().slice(0, 191) || null;
+    if (dedupeKey) {
+      const existing = await this.repo.findOne({ where: { userId: input.userId, dedupeKey } });
+      if (existing) return { ...existing, isNew: false };
+    }
     const row = this.repo.create({
       userId: input.userId,
-      title: input.title,
+      title: input.title.slice(0, 180),
       body: input.body,
       icon: input.icon || 'info',
       read: false,
       ctaUrl: input.ctaUrl ?? null,
+      dedupeKey,
     });
-    return this.repo.save(row);
+    let saved: UserNotification;
+    try {
+      saved = await this.repo.save(row);
+    } catch (err) {
+      // Concurrent insert of the same dedupe key: the unique index keeps one row.
+      if (dedupeKey && /duplicate/i.test(String((err as Error)?.message))) {
+        const existing = await this.repo.findOne({ where: { userId: input.userId, dedupeKey } });
+        if (existing) return { ...existing, isNew: false };
+      }
+      throw err;
+    }
+    await this.pushNew(saved);
+    return { ...saved, isNew: true };
+  }
+
+  private async pushNew(row: UserNotification): Promise<void> {
+    try {
+      const count = await this.repo.count({ where: { userId: row.userId, read: false } });
+      this.gateway.emitNew(
+        row.userId,
+        {
+          id: row.id,
+          title: row.title,
+          body: row.body,
+          icon: row.icon,
+          ctaUrl: row.ctaUrl,
+          read: row.read,
+          createdAt: (row.createdAt ?? new Date()).toISOString(),
+        },
+        count,
+      );
+    } catch (err) {
+      this.logger.warn(`Notification socket push failed: ${String(err)}`);
+    }
+  }
+
+  private async pushUnreadCount(userId: string): Promise<void> {
+    try {
+      const count = await this.repo.count({ where: { userId, read: false } });
+      this.gateway.emitUnreadCount(userId, count);
+    } catch (err) {
+      this.logger.warn(`Unread count push failed: ${String(err)}`);
+    }
+  }
+
+  /** Non-persisted "refresh" signal to specific users (e.g. case status changed). */
+  emitEvent(userIds: string[], event: string, payload: Record<string, unknown>): void {
+    try {
+      this.gateway.emitEvent(userIds, event, payload);
+    } catch (err) {
+      this.logger.warn(`Socket event ${event} failed: ${String(err)}`);
+    }
   }
 
   async listForUser(
@@ -151,6 +217,7 @@ export class NotificationService {
     if (!row) throw new NotFoundException('Notification not found');
     row.read = true;
     const saved = await this.repo.save(row);
+    await this.pushUnreadCount(userId);
     return {
       code: HttpStatus.OK,
       message: 'Marked as read',
@@ -165,6 +232,7 @@ export class NotificationService {
       { userId, read: false },
       { read: true },
     );
+    await this.pushUnreadCount(userId);
     return {
       code: HttpStatus.OK,
       message: 'All notifications marked as read',
@@ -179,6 +247,7 @@ export class NotificationService {
     const row = await this.repo.findOne({ where: { id, userId } });
     if (!row) throw new NotFoundException('Notification not found');
     await this.repo.remove(row);
+    await this.pushUnreadCount(userId);
     return {
       code: HttpStatus.OK,
       message: 'Notification deleted',

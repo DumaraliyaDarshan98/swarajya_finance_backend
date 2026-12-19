@@ -18,7 +18,10 @@ import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
-import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
+import {
+  RequireAnyModulePermissions,
+  RequirePermissions,
+} from '../../../common/decorators/permissions.decorator';
 import { Role } from '../../../common/enums/role.enum';
 
 @Controller('roles')
@@ -42,7 +45,12 @@ export class RolesController {
 
   @Get()
   @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
-  @RequirePermissions('ROLE_MANAGEMENT', 'VIEW', 'LIST')
+  @RequireAnyModulePermissions(
+    { moduleCode: 'ROLE_MANAGEMENT', anyOf: ['VIEW', 'LIST'] },
+    { moduleCode: 'INTERNAL_USER_MANAGEMENT', anyOf: ['VIEW', 'LIST', 'ADD', 'EDIT'] },
+    { moduleCode: 'USER_MANAGEMENT', anyOf: ['VIEW', 'LIST', 'ADD', 'EDIT'] },
+    { moduleCode: 'TRAINING', anyOf: ['VIEW', 'LIST', 'ADD', 'EDIT'] },
+  )
   list(@Query() query: ListRolesQueryDto, @Request() req: any) {
     return this.service.findAll(query, req.user);
   }

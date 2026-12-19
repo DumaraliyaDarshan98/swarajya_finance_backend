@@ -10,8 +10,8 @@ import {
 } from 'typeorm';
 import { PhysicalVerification } from './physical-verification.entity';
 import type {
-  PhysicalAddressBlock,
   PhysicalVerificationStatus,
+  PhysicalVisitAddressSnapshot,
 } from '../interfaces/physical-verification.interface';
 import type {
   PhysicalVisitAddressType,
@@ -41,7 +41,7 @@ export class PhysicalVerificationVisit {
   addressType: PhysicalVisitAddressType;
 
   @Column({ name: 'address_snapshot', type: 'json' })
-  addressSnapshot: PhysicalAddressBlock;
+  addressSnapshot: PhysicalVisitAddressSnapshot;
 
   @Column({ type: 'varchar', length: 50, default: 'IN_PROGRESS' })
   status: PhysicalVerificationStatus;

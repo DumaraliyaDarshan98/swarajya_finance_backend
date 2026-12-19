@@ -153,4 +153,10 @@ export class CreateInternalUserDto {
   @IsArray()
   @IsUUID('4', { each: true })
   reportingPersonIds?: string[];
+
+  /** Clients whose physical verification cases this user can see. */
+  @IsOptional()
+  @IsArray()
+  @IsUUID('all', { each: true })
+  assignedClientIds?: string[];
 }

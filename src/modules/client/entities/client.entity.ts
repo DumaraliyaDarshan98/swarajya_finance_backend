@@ -40,6 +40,9 @@ export class Client {
   @Column({ name: 'nature_of_services', nullable: true })
   natureOfServices: string;
 
+  @Column({ name: 'sampler_email', nullable: true })
+  samplerEmail: string;
+
   // --- Communication Details ---
   @Column({ type: 'text', nullable: true })
   address: string;

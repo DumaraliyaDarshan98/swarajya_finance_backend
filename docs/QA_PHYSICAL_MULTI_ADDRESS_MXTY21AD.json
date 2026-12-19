@@ -1,0 +1,346 @@
+{
+  "run": "MXTY21AD",
+  "base": "http://localhost:3200/api",
+  "pass": 52,
+  "fail": 0,
+  "results": [
+    {
+      "id": "AUTH-SA",
+      "title": "sa login (superadmin@gmail.com)",
+      "status": "PASS",
+      "detail": "SUPER_ADMIN"
+    },
+    {
+      "id": "AUTH-CLIENT",
+      "title": "client login (client@yopmail.com)",
+      "status": "PASS",
+      "detail": "CLIENT_ADMIN"
+    },
+    {
+      "id": "AUTH-INTERNAL",
+      "title": "internal login (darshan@gmail.com)",
+      "status": "PASS",
+      "detail": "INTERNAL_USER"
+    },
+    {
+      "id": "AUTH-AGENT",
+      "title": "agent login (agent@yopmail.com)",
+      "status": "PASS",
+      "detail": "FIELD_AGENT"
+    },
+    {
+      "id": "S1-CREATE",
+      "title": "Single-address FIELD case created (draft)",
+      "status": "PASS",
+      "detail": "Physical verification created successfully"
+    },
+    {
+      "id": "S1-VISITS",
+      "title": "Single address → exactly 1 visit",
+      "status": "PASS",
+      "detail": "visits=1"
+    },
+    {
+      "id": "S1-AUTO",
+      "title": "FIELD + 1 address → auto-assign runs",
+      "status": "PASS",
+      "detail": "msg=\"Submitted and auto-assigned 1 visit(s)\" assignedTo=Darshan Dumaraliya"
+    },
+    {
+      "id": "S1-NO-MANUAL-LOG",
+      "title": "No \"Manual assignment\" log for eligible case",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "S1-DECLINE-REQUEUE",
+      "title": "Agent decline on eligible case → auto-assign retried (declining agent excluded)",
+      "status": "PASS",
+      "detail": "201 \"Visit declined — awaiting manual assign\" · After decline: No eligible checked-in agent — needs manual assign"
+    },
+    {
+      "id": "M1-CREATE",
+      "title": "Multi-address case created (5 applicant + 3 co-applicant addresses)",
+      "status": "PASS",
+      "detail": "Physical verification created successfully"
+    },
+    {
+      "id": "M1-STORE-APP",
+      "title": "Applicant stores 5 addresses",
+      "status": "PASS",
+      "detail": "got 5"
+    },
+    {
+      "id": "M1-STORE-CO",
+      "title": "Co-applicant stores 3 addresses",
+      "status": "PASS",
+      "detail": "got 3"
+    },
+    {
+      "id": "M1-LEGACY-MIRROR",
+      "title": "Legacy residential/office mirror first address of each type",
+      "status": "PASS",
+      "detail": "res=B-12 off=Patel Traders"
+    },
+    {
+      "id": "M1-REMARK-BIND",
+      "title": "Remarks keep their address key",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "M1-REMARK-STALE",
+      "title": "Remark with unknown address key falls back to whole case",
+      "status": "PASS",
+      "detail": "key=null"
+    },
+    {
+      "id": "M1-VISIT-COUNT",
+      "title": "8 addresses with 1 duplicate → 7 visits",
+      "status": "PASS",
+      "detail": "visits=7"
+    },
+    {
+      "id": "M1-MERGE",
+      "title": "Duplicate applicant/co-applicant residential merged into one visit",
+      "status": "PASS",
+      "detail": "merged visits=1 parties=Applicant · Residential 1, Co-applicant · Residential 1"
+    },
+    {
+      "id": "M1-TYPE-SEPARATE",
+      "title": "Office at the same place as a residence stays its own visit",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "M1-NO-AUTO",
+      "title": "Multiple addresses → nothing auto-assigned",
+      "status": "PASS",
+      "detail": "msg=\"Submitted with 7 field visit(s). Assign field agents from the case details page.\""
+    },
+    {
+      "id": "M1-MSG",
+      "title": "Submit message asks for manual assignment",
+      "status": "PASS",
+      "detail": "Submitted with 7 field visit(s). Assign field agents from the case details page."
+    },
+    {
+      "id": "M1-SNAP-REMARKS",
+      "title": "Merged visit carries its address-bound remark only",
+      "status": "PASS",
+      "detail": "remarks=Gate code"
+    },
+    {
+      "id": "M1-LOG-SKIP",
+      "title": "Activity log records manual assignment reason",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "M1-LOG-CALL",
+      "title": "No mobile → auto call skipped and logged (no real call)",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A1-MANUAL-ASSIGN",
+      "title": "Super admin manually assigns all 7 visits",
+      "status": "PASS",
+      "detail": "7/7"
+    },
+    {
+      "id": "A1-AGENT-LIST",
+      "title": "Agent sees all 7 visits in assigned list",
+      "status": "PASS",
+      "detail": "got 7 (status 200)"
+    },
+    {
+      "id": "A1-VISIT-WHO",
+      "title": "Co-applicant visit names the co-applicant",
+      "status": "PASS",
+      "detail": "[{\"name\":\"QA Sita Patel\",\"role\":\"CO_APPLICANT\",\"label\":\"Co-applicant · Residential 2\",\"addressKey\":\"CO-QAMXTY21AD8\"}]"
+    },
+    {
+      "id": "A1-VISIT-REMARK",
+      "title": "Co-applicant visit shows its own remark",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A1-DECLINE-MANUAL",
+      "title": "Decline on multi-address case → waits for manual assign (no auto requeue)",
+      "status": "PASS",
+      "detail": "201 \"Visit declined — awaiting manual assign\" status=IN_PROGRESS"
+    },
+    {
+      "id": "A1-DECLINED-HIDDEN",
+      "title": "Agent can no longer open the declined visit",
+      "status": "PASS",
+      "detail": "status 403"
+    },
+    {
+      "id": "A1-REASSIGN",
+      "title": "Super admin re-assigns the declined visit",
+      "status": "PASS",
+      "detail": "Visit agent assigned successfully"
+    },
+    {
+      "id": "A1-AGENT-SUBMIT",
+      "title": "Agent starts trip, ends trip and submits every visit",
+      "status": "PASS",
+      "detail": "7/7"
+    },
+    {
+      "id": "A1-ROLLUP",
+      "title": "Parent status rolls up after all visits submitted",
+      "status": "PASS",
+      "detail": "parent=AGENT_SUBMITTED visits=AGENT_SUBMITTED"
+    },
+    {
+      "id": "R1-APPROVE",
+      "title": "Super admin approves every visit",
+      "status": "PASS",
+      "detail": "7/7"
+    },
+    {
+      "id": "R1-COMPLETE",
+      "title": "Case completed → report generated",
+      "status": "PASS",
+      "detail": "201 Physical verification completed successfully"
+    },
+    {
+      "id": "R1-STATUS",
+      "title": "Parent status REPORT_GENERATED",
+      "status": "PASS",
+      "detail": "REPORT_GENERATED"
+    },
+    {
+      "id": "R1-REPORT-VISITS",
+      "title": "Report lists 7 visits with who each covers",
+      "status": "PASS",
+      "detail": "visits=7 labels=7"
+    },
+    {
+      "id": "R1-REPORT-REMARK-LABEL",
+      "title": "Report remarks carry address labels",
+      "status": "PASS",
+      "detail": "Gate code→Applicant · Residential 1; Co-app timing→Co-applicant · Residential 2; Office hours→Applicant · Office 1; Whole case note→whole; Stale key→whole"
+    },
+    {
+      "id": "R1-LOCKED",
+      "title": "Completed case rejects further assignment",
+      "status": "PASS",
+      "detail": "400 Parent case is already completed"
+    },
+    {
+      "id": "C1-CREATE",
+      "title": "Client admin creates FIELD_AND_DOCUMENT case with documents per address",
+      "status": "PASS",
+      "detail": "Physical verification created successfully"
+    },
+    {
+      "id": "C1-DOC-BIND",
+      "title": "Documents keep their address keys",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C1-VISITS",
+      "title": "2 addresses → 2 visits",
+      "status": "PASS",
+      "detail": "visits=2 Submitted with 2 field visit(s). Assign field agents from the case details page."
+    },
+    {
+      "id": "C1-NO-AUTO",
+      "title": "FIELD_AND_DOCUMENT → never auto-assigned",
+      "status": "PASS",
+      "detail": "Submitted with 2 field visit(s). Assign field agents from the case details page."
+    },
+    {
+      "id": "C1-SNAP-DOCS",
+      "title": "Office visit carries only the office document",
+      "status": "PASS",
+      "detail": "GST Certificate"
+    },
+    {
+      "id": "C1-ISOLATION",
+      "title": "Client cannot open another client's case",
+      "status": "PASS",
+      "detail": "status 403"
+    },
+    {
+      "id": "F1-SINGLE-FD-MANUAL",
+      "title": "One address but Field + Document mode → manual (not auto)",
+      "status": "PASS",
+      "detail": "Submitted with 1 field visit(s). Assign field agents from the case details page."
+    },
+    {
+      "id": "V1-MAX-15",
+      "title": "16 addresses for one person rejected",
+      "status": "PASS",
+      "detail": "400 applicant.addresses must contain no more than 15 elements"
+    },
+    {
+      "id": "V1-BAD-TYPE",
+      "title": "Unknown address type rejected",
+      "status": "PASS",
+      "detail": "400 applicant.addresses.0.addressType must be one of the following values: RESIDENTIAL, OFFICE"
+    },
+    {
+      "id": "L1-CREATE",
+      "title": "Old-style payload (residential/office only) accepted",
+      "status": "PASS",
+      "detail": "Physical verification created successfully"
+    },
+    {
+      "id": "L1-ADDRESSES",
+      "title": "Old-style payload converted to 2 addresses",
+      "status": "PASS",
+      "detail": "got 2"
+    },
+    {
+      "id": "L1-VISITS",
+      "title": "Old-style payload → 2 visits, manual assign",
+      "status": "PASS",
+      "detail": "Submitted with 2 field visit(s). Assign field agents from the case details page."
+    },
+    {
+      "id": "E1-EDIT-REMOVE",
+      "title": "Removing an address in edit leaves 1 address and unbinds its remark",
+      "status": "PASS",
+      "detail": "200 addresses=1 key=null"
+    },
+    {
+      "id": "I1-INTERNAL",
+      "title": "Internal user can open the case (or is blocked by hierarchy scope)",
+      "status": "PASS",
+      "detail": "visible"
+    }
+  ],
+  "created": [
+    {
+      "tag": "SINGLE",
+      "id": "26d5a6eb-5976-4d39-8e1b-4c0d64af5601"
+    },
+    {
+      "tag": "MULTI",
+      "id": "98431192-fec8-4ee9-bc7e-466e7ea219da"
+    },
+    {
+      "tag": "CLIENT",
+      "id": "8653e4e3-d847-42ad-aa7a-ae56e5022e8d"
+    },
+    {
+      "tag": "SINGLE-FD",
+      "id": "0d2a428b-ac54-4b14-adff-dc18116dd550"
+    },
+    {
+      "tag": "LEGACY",
+      "id": "bc441587-05fa-47b2-8670-c187bcc1a2ee"
+    },
+    {
+      "tag": "EDIT",
+      "id": "56668536-ab8f-4642-afc0-598909cfe269"
+    }
+  ]
+}

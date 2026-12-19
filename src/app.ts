@@ -3,8 +3,10 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { json, urlencoded } from 'express';
 import { AppModule } from './app.module';
+import { installMysqlConnectionRetry } from './database/mysql-connection-retry';
 
 export async function createApp() {
+  installMysqlConnectionRetry();
   const app = await NestFactory.create(AppModule, { cors: true });
   const config = app.get(ConfigService);
 

@@ -5,6 +5,8 @@ import { FieldAssistant } from '../field-assistance/entities/field-assistant.ent
 import { FieldAssistantAddress } from '../field-assistance/entities/field-assistant-address.entity';
 import { FieldAgentAttendanceService } from './services/field-agent-attendance.service';
 import { FieldAgentAttendanceController } from './controllers/field-agent-attendance.controller';
+import { FieldAgentAutoCheckoutSchedulerService } from './services/field-agent-auto-checkout-scheduler.service';
+import { PhysicalVerificationVisit } from '../physical-verification/entities/physical-verification-visit.entity';
 
 @Module({
   imports: [
@@ -12,10 +14,11 @@ import { FieldAgentAttendanceController } from './controllers/field-agent-attend
       FieldAgentAttendance,
       FieldAssistant,
       FieldAssistantAddress,
+      PhysicalVerificationVisit,
     ]),
   ],
   controllers: [FieldAgentAttendanceController],
-  providers: [FieldAgentAttendanceService],
+  providers: [FieldAgentAttendanceService, FieldAgentAutoCheckoutSchedulerService],
   exports: [FieldAgentAttendanceService],
 })
 export class FieldAgentAttendanceModule {}
