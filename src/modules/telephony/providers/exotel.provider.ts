@@ -1,13 +1,28 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { type AxiosInstance, type AxiosError } from 'axios';
-import type { ITelephonyProvider } from '../interfaces/telephony-provider.interface';
+import type { Readable } from 'stream';
+import {
+  TelephonyProviderError,
+  type CallXmlInput,
+  type InitiateCallRequest,
+  type InitiateCallResult,
+  type NormalizedRecording,
+  type ProviderConfigStatus,
+  type TelephonyProviderInterface,
+  type WebhookSignatureInput,
+} from '../interfaces/telephony-provider.interface';
 import type {
+  TelephonyCallStatus,
   TelephonyCallType,
   TelephonyMakeCallRequest,
   TelephonyMakeCallResult,
   TelephonyWebhookPayload,
 } from '../interfaces/telephony.interface';
+import { normalizeExotelStatus } from '../calling/status-mapping';
+import { isPrivateOrLocalHost } from '../calling/url-safety.util';
+
+const EXOTEL_AUTH_HOST_SUFFIXES = ['exotel.com', 'exotel.in'];
 
 /**
  * Official Exotel payload for:
@@ -45,8 +60,9 @@ export interface ExotelFlowCallPayload {
 }
 
 @Injectable()
-export class ExotelProvider implements ITelephonyProvider {
-  readonly providerName = 'exotel';
+export class ExotelProvider implements TelephonyProviderInterface {
+  readonly providerName = 'exotel' as const;
+  readonly supportsQuestionnaire = false;
   private readonly logger = new Logger(ExotelProvider.name);
   private readonly http: AxiosInstance;
   private readonly accountSid: string;
@@ -82,18 +98,22 @@ export class ExotelProvider implements ITelephonyProvider {
     });
   }
 
-  /** Required credentials — fail fast with a clear message. */
-  private assertConfig(): void {
+  getConfigStatus(): ProviderConfigStatus {
     const missing: string[] = [];
     if (!this.accountSid) missing.push('EXOTEL_ACCOUNT_SID');
     if (!this.apiKey) missing.push('EXOTEL_API_KEY');
     if (!this.apiToken) missing.push('EXOTEL_API_TOKEN');
     if (!this.config.get<string>('exotel.callerId')?.trim()) missing.push('EXOTEL_CALLER_ID');
+    return { configured: missing.length === 0, missing, mockMode: false };
+  }
 
+  /** Required credentials — fail fast with a clear message. */
+  private assertConfig(): void {
+    const { missing } = this.getConfigStatus();
     if (missing.length) {
       const message = `Exotel config incomplete. Missing: ${missing.join(', ')}`;
       console.error('[EXOTEL] ERROR:', message);
-      throw new Error(message);
+      throw new TelephonyProviderError(message, false, 'CONFIG_MISSING');
     }
   }
 
@@ -184,18 +204,24 @@ export class ExotelProvider implements ITelephonyProvider {
    * AppId comes from Exotel Dashboard → App Bazaar → My Apps.
    */
   private resolveFlowUrl(callType: TelephonyCallType): string {
+    const custom = this.config.get<string>('exotel.flowAppIdCustom');
+    // Call types without a dedicated Exotel flow use the CUSTOM flow.
     const flowMap: Record<TelephonyCallType, string | undefined> = {
       INITIAL_SUBMISSION: this.config.get<string>('exotel.flowAppIdInitialSubmission'),
       AGENT_ASSIGNED: this.config.get<string>('exotel.flowAppIdAgentAssigned'),
       FINAL_REPORT: this.config.get<string>('exotel.flowAppIdFinalReport'),
       RECALL: this.config.get<string>('exotel.flowAppIdRecall'),
-      CUSTOM: this.config.get<string>('exotel.flowAppIdCustom'),
+      CUSTOM: custom,
+      VERIFICATION_UPDATE: custom,
+      REVISIT_NOTIFICATION: custom,
     };
 
     const appId = flowMap[callType]?.trim();
     if (!appId) {
-      throw new Error(
+      throw new TelephonyProviderError(
         `Exotel flow App ID missing for call type "${callType}". Set EXOTEL_FLOW_APP_ID_* in .env`,
+        false,
+        'CONFIG_MISSING',
       );
     }
 
@@ -384,8 +410,126 @@ export class ExotelProvider implements ITelephonyProvider {
       console.error('[EXOTEL] ========== makeCall END (FAILED) ==========');
 
       this.logger.error(`Exotel makeCall failed [${httpStatus}]: ${errorMessage}`);
-      throw new Error(errorMessage);
+      const temporary = httpStatus == null || httpStatus >= 500 || httpStatus === 429;
+      throw new TelephonyProviderError(errorMessage, temporary, httpStatus != null ? String(httpStatus) : null);
     }
+  }
+
+  async initiateCall(request: InitiateCallRequest): Promise<InitiateCallResult> {
+    const result = await this.makeCall({
+      customerMobile: request.customerMobile,
+      callType: request.callType,
+      physicalVerificationId: request.physicalVerificationId,
+      visitId: request.visitId ?? null,
+      callRecordId: request.attemptId,
+      createdBy: request.createdBy ?? null,
+    });
+    return {
+      providerCallId: result.callSid,
+      providerCallUuid: null,
+      status: result.status,
+      rawStatus: (result.providerResponse?.Call as { Status?: string } | undefined)?.Status ?? null,
+      providerRequest: result.providerRequest,
+      providerResponse: result.providerResponse,
+      startTime: result.startTime ?? null,
+    };
+  }
+
+  getCallDetails(providerCallId: string): Promise<Record<string, unknown>> {
+    return this.getCall(providerCallId);
+  }
+
+  hangupCall(): Promise<void> {
+    return Promise.reject(
+      new TelephonyProviderError('Exotel flow calls cannot be hung up through this integration', false),
+    );
+  }
+
+  generateCallXml(_input: CallXmlInput): string {
+    throw new TelephonyProviderError(
+      'Exotel calls play flows configured in the Exotel dashboard; questionnaire XML is not supported',
+      false,
+    );
+  }
+
+  /** Exotel StatusCallback is unsigned; callbacks are matched to an existing call record instead. */
+  verifyWebhookSignature(_input: WebhookSignatureInput): boolean {
+    return true;
+  }
+
+  processRecording(payload: Record<string, unknown>): NormalizedRecording | null {
+    const url = String(payload.RecordingUrl ?? '').trim();
+    const sid = String(payload.CallSid ?? '').trim();
+    if (!url || !sid) return null;
+    return { providerRecordingId: sid, url, durationSeconds: null, format: 'mp3' };
+  }
+
+  async getRecording(
+    url: string,
+  ): Promise<{ stream: Readable; contentType: string | null; contentLength: number | null }> {
+    const parsed = this.assertRecordingUrl(url);
+    const response = await axios.get<Readable>(parsed.toString(), {
+      responseType: 'stream',
+      auth: this.isExotelHost(parsed.hostname) ? { username: this.apiKey, password: this.apiToken } : undefined,
+      timeout: 60000,
+      maxRedirects: 0,
+    });
+    const len = Number(response.headers['content-length']);
+    return {
+      stream: response.data,
+      contentType: (response.headers['content-type'] as string | undefined) ?? null,
+      contentLength: Number.isFinite(len) ? len : null,
+    };
+  }
+
+  normalizeWebhookStatus(raw?: string | null): TelephonyCallStatus {
+    return normalizeExotelStatus(raw);
+  }
+
+  supportsTts(): boolean {
+    return false;
+  }
+
+  async testConnection(): Promise<{ ok: boolean; message: string }> {
+    const status = this.getConfigStatus();
+    if (!status.configured) {
+      return { ok: false, message: `Missing: ${status.missing.join(', ')}` };
+    }
+    try {
+      await axios.get(`https://${this.apiSubdomain}/v1/Accounts/${this.accountSid}.json`, {
+        auth: { username: this.apiKey, password: this.apiToken },
+        timeout: 15000,
+      });
+      return { ok: true, message: 'Exotel credentials accepted' };
+    } catch (error: unknown) {
+      const axiosError = error as AxiosError;
+      return {
+        ok: false,
+        message: this.extractExotelErrorMessage(axiosError.response?.data, axiosError.message ?? 'Exotel test failed'),
+      };
+    }
+  }
+
+  private isExotelHost(hostname: string): boolean {
+    const h = hostname.toLowerCase();
+    return EXOTEL_AUTH_HOST_SUFFIXES.some((s) => h === s || h.endsWith(`.${s}`));
+  }
+
+  /**
+   * Recording URLs arrive on an unsigned webhook: block internal targets, and
+   * only send Exotel credentials to Exotel hosts.
+   */
+  private assertRecordingUrl(url: string): URL {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new TelephonyProviderError('Invalid recording URL', false);
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol) || isPrivateOrLocalHost(parsed.hostname)) {
+      throw new TelephonyProviderError('Recording URL host is not allowed', false);
+    }
+    return parsed;
   }
 
   async getCall(callSid: string): Promise<Record<string, unknown>> {
@@ -408,13 +552,14 @@ export class ExotelProvider implements ITelephonyProvider {
   async downloadRecording(recordingUrl: string): Promise<Buffer> {
     console.log('[EXOTEL] downloadRecording:', recordingUrl);
     try {
-      const response = await axios.get<ArrayBuffer>(recordingUrl, {
+      const parsed = this.assertRecordingUrl(recordingUrl);
+      const response = await axios.get<ArrayBuffer>(parsed.toString(), {
         responseType: 'arraybuffer',
-        auth: {
-          username: this.apiKey,
-          password: this.apiToken,
-        },
+        auth: this.isExotelHost(parsed.hostname)
+          ? { username: this.apiKey, password: this.apiToken }
+          : undefined,
         timeout: 60000,
+        maxContentLength: 100 * 1024 * 1024,
       });
 
       const buffer = Buffer.from(response.data);

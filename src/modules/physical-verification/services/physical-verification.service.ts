@@ -1058,6 +1058,7 @@ export class PhysicalVerificationService {
     }
     const firstSubmit = fromStatus === 'DRAFT';
     const submittedRecord = (await this.repo.findOne({ where: { id: record.id } })) ?? record;
+    await this.telephonyService.publishStatusChange(submittedRecord, fromStatus, 'IN_PROGRESS', user.sub);
 
     if (!modeNeedsAddress(record.verificationMode)) {
       const savedDoc = submittedRecord;
@@ -1138,9 +1139,6 @@ export class PhysicalVerificationService {
     const finalRecord = await this.repo.findOne({ where: { id: saved.id } });
     if (firstSubmit) await this.notify.caseSubmitted(finalRecord ?? saved);
     await this.notify.caseChanged(finalRecord ?? saved);
-
-    console.log('[TELEPHONY] Submit success — triggering INITIAL_SUBMISSION call for case:', saved.id);
-    this.telephonyService.triggerInitialSubmissionCall(saved.id, user.sub);
 
     const message = assignment.assigned.length
       ? `Submitted and auto-assigned ${assignment.assigned.length} visit(s)`
@@ -1646,7 +1644,6 @@ export class PhysicalVerificationService {
     const saved = await this.repo.save(record);
     await this.fieldAgentWalletService.creditForPhysicalCompletion(saved, visits);
     await this.addLog(saved.id, 'COMPLETED', reason, performedByUserId);
-    this.telephonyService.triggerFinalReportCall(saved.id, performedByUserId);
     await this.misService.ensurePendingForClosedCase(saved).catch(() => undefined);
     await this.notify.caseChanged(saved);
     return saved;

@@ -20,6 +20,8 @@ const SKIP_PREFIXES = [
   '/api/auth/forgot-password',
   '/api/auth/reset-password',
   '/api/exotel/webhook',
+  '/api/plivo/webhooks/',
+  '/api/plivo/prompts/',
   '/api/geo/',
 ];
 

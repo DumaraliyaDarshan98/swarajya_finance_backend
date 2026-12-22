@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ForbiddenException,
   HttpStatus,
   Injectable,
@@ -8,150 +7,188 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ConfigService } from '@nestjs/config';
+import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
+import type { Readable } from 'stream';
 import { PhysicalVerificationCall } from './entities/physical-verification-call.entity';
+import { CallWebhookEvent } from './entities/call-webhook-event.entity';
 import { PhysicalVerification } from '../physical-verification/entities/physical-verification.entity';
-import { PhysicalLog, PhysicalLogAction } from '../physical-verification/entities/physical-log.entity';
-import { PhysicalVerificationVisit } from '../physical-verification/entities/physical-verification-visit.entity';
-import { ReportingHierarchyService } from '../../common/services/reporting-hierarchy.service';
-import { User } from '../user/entities/user.entity';
-import { ExotelProvider } from './providers/exotel.provider';
-import type { ITelephonyProvider } from './interfaces/telephony-provider.interface';
 import type {
   TelephonyCallStatus,
   TelephonyCallType,
   TelephonyWebhookPayload,
 } from './interfaces/telephony.interface';
+import { TERMINAL_CALL_STATUSES } from './interfaces/telephony.interface';
 import { APIResponseInterface } from '../../common/interfaces/response.interface';
-import { Role } from '../../common/enums/role.enum';
+import { TelephonyProviderRegistry } from './providers/telephony-provider.registry';
+import { CallOrchestratorService } from './services/call-orchestrator.service';
+import { CaseStatusEventsService } from './services/case-status-events.service';
+import { CallingAccessService } from './services/calling-access.service';
+import { CallingReportsService } from './services/calling-reports.service';
+import { CallRecordingStorageService } from './services/call-recording-storage.service';
+import { CallLogService, callTypeLabel } from './services/call-log.service';
+import type { CallingUser } from './calling/calling-permissions';
+import type { CallLanguage } from './calling/calling.types';
+import { maskMobile } from './calling/phone.util';
 
-type AuthedUser = { role: Role; clientId?: string; sub?: string };
+type AuthedUser = CallingUser;
 
-const TERMINAL_STATUSES: TelephonyCallStatus[] = [
-  'COMPLETED',
-  'FAILED',
-  'BUSY',
-  'NO_ANSWER',
-];
+export interface RecordingStream {
+  stream: Readable;
+  contentType: string;
+  size: number | null;
+  fileName: string;
+}
 
+/**
+ * Entry point used by the physical verification module and the legacy Exotel
+ * routes. Delegates to the provider-agnostic orchestrator; public method
+ * signatures are unchanged.
+ */
 @Injectable()
 export class TelephonyService {
   private readonly logger = new Logger(TelephonyService.name);
-  private readonly provider: ITelephonyProvider;
 
   constructor(
     @InjectRepository(PhysicalVerificationCall)
     private readonly callRepo: Repository<PhysicalVerificationCall>,
-    @InjectRepository(PhysicalVerification)
-    private readonly physicalRepo: Repository<PhysicalVerification>,
-    @InjectRepository(PhysicalLog)
-    private readonly logRepo: Repository<PhysicalLog>,
-    @InjectRepository(User)
-    private readonly userRepo: Repository<User>,
-    @InjectRepository(PhysicalVerificationVisit)
-    private readonly visitRepo: Repository<PhysicalVerificationVisit>,
-    private readonly exotelProvider: ExotelProvider,
-    private readonly config: ConfigService,
-    private readonly hierarchy: ReportingHierarchyService,
-  ) {
-    const providerName = (this.config.get<string>('telephony.provider') ?? 'exotel').toLowerCase();
-    this.provider = providerName === 'exotel' ? this.exotelProvider : this.exotelProvider;
+    @InjectRepository(CallWebhookEvent)
+    private readonly webhookRepo: Repository<CallWebhookEvent>,
+    private readonly registry: TelephonyProviderRegistry,
+    private readonly orchestrator: CallOrchestratorService,
+    private readonly statusEvents: CaseStatusEventsService,
+    private readonly access: CallingAccessService,
+    private readonly reports: CallingReportsService,
+    private readonly recordings: CallRecordingStorageService,
+    private readonly logs: CallLogService,
+  ) {}
+
+  // ---------------------------------------------------------------------------
+  // Status-triggered calls (called by the physical verification module)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Publishes a case status transition that was written with a query-builder
+   * update (entity saves are captured automatically). Never throws.
+   */
+  publishStatusChange(
+    record: PhysicalVerification,
+    previousStatus: string | null,
+    newStatus: string,
+    triggeredBy?: string | null,
+  ): void {
+    void this.statusEvents.publish(record, previousStatus, newStatus, 'SUBMIT', triggeredBy ?? null);
   }
 
-  private async resolvePerformerName(userId?: string | null): Promise<string | null> {
-    if (!userId) return null;
-    const user = await this.userRepo.findOne({ where: { id: userId } });
-    return user?.fullName?.trim() || user?.email?.trim() || null;
+  /** @deprecated Status events now drive calls; kept for callers outside this module. */
+  triggerInitialSubmissionCall(physicalVerificationId: string, createdBy?: string | null): void {
+    void this.publishLegacy(physicalVerificationId, 'IN_PROGRESS', createdBy);
   }
 
-  private async addPhysicalLog(
+  /** @deprecated REPORT_GENERATED is captured by the status subscriber. */
+  triggerFinalReportCall(physicalVerificationId: string, createdBy?: string | null): void {
+    void this.publishLegacy(physicalVerificationId, 'REPORT_GENERATED', createdBy);
+  }
+
+  private async publishLegacy(id: string, status: string, createdBy?: string | null): Promise<void> {
+    try {
+      const record = await this.access.findCase(id);
+      if (record) await this.statusEvents.publish(record, null, status, 'LEGACY_TRIGGER', createdBy ?? null);
+    } catch (error) {
+      this.logger.warn(`Legacy call trigger failed for ${id}: ${String(error)}`);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Manual call / recall
+  // ---------------------------------------------------------------------------
+
+  async makeCall(
     physicalVerificationId: string,
-    action: PhysicalLogAction,
-    message: string,
-    performedByUserId?: string | null,
-    metadata?: Record<string, unknown> | null,
+    callType: TelephonyCallType,
+    user: AuthedUser,
     visitId?: string | null,
-  ): Promise<void> {
-    const performedByName = await this.resolvePerformerName(performedByUserId ?? undefined);
-    const log = this.logRepo.create({
-      physicalVerificationId,
-      physicalVerificationVisitId: visitId ?? null,
-      action,
-      message,
-      performedByUserId: performedByUserId ?? null,
-      performedByName,
-      metadata: metadata ?? null,
+    extra: { questionnaireId?: string | null; language?: CallLanguage | null; remarks?: string | null } = {},
+  ): Promise<APIResponseInterface<unknown>> {
+    if (!(await this.access.has(user, 'INITIATE_MANUAL_CALL'))) {
+      throw new ForbiddenException('You are not allowed to place manual customer calls');
+    }
+    const record = await this.access.assertCaseAccess(physicalVerificationId, user);
+    const { session, attempt } = await this.orchestrator.manualCall({
+      record,
+      callType,
+      origin: callType === 'RECALL' ? 'RECALL' : 'MANUAL',
+      questionnaireId: extra.questionnaireId ?? null,
+      language: extra.language ?? null,
+      remarks: extra.remarks ?? null,
+      userId: user.sub ?? null,
+      visitId: visitId ?? null,
     });
-    await this.logRepo.save(log);
+    const [data] = attempt ? await this.reports.sanitizeAttempts([attempt], true) : [null];
+    return {
+      code: HttpStatus.CREATED,
+      message:
+        session.sessionStatus === 'QUEUED'
+          ? `Call queued: ${session.lastOutcome === 'OUTSIDE_CALLING_HOURS' ? 'outside calling hours, it will be placed when the window opens' : 'it will be placed shortly'}`
+          : 'Outbound call initiated successfully',
+      data: { ...(data ?? {}), session: { id: session.id, status: session.sessionStatus, nextAttemptAt: session.nextAttemptAt } },
+    };
   }
 
-  private async assertAccess(
+  async recall(
     physicalVerificationId: string,
     user: AuthedUser,
-  ): Promise<PhysicalVerification> {
-    const record = await this.physicalRepo.findOne({ where: { id: physicalVerificationId } });
-    if (!record) {
-      throw new NotFoundException('Physical verification not found');
+    visitId?: string | null,
+    extra: { questionnaireId?: string | null; language?: CallLanguage | null; remarks?: string | null; callType?: TelephonyCallType } = {},
+  ): Promise<APIResponseInterface<unknown>> {
+    if (!(await this.access.has(user, 'RECALL_CUSTOMER'))) {
+      throw new ForbiddenException('Only super admin can recall customers');
     }
-    if (user.role === Role.SUPER_ADMIN) {
-      return record;
-    }
-    if (user.role === Role.FIELD_AGENT) {
-      throw new ForbiddenException('Field agents cannot access call history');
-    }
-    if (user.role === Role.INTERNAL_USER) {
-      const visits = await this.visitRepo.find({
-        where: { physicalVerificationId: record.id },
-        select: ['assignedFieldAgentUserId'],
-      });
-      await this.hierarchy.assertCanAccessVerificationCase(user, {
-        clientId: record.clientId,
-        assignedFieldAgentUserIds: [
-          record.assignedFieldAgentUserId,
-          ...visits.map((v) => v.assignedFieldAgentUserId),
-        ],
-      });
-      return record;
-    }
-    if (record.clientId !== user.clientId) {
-      throw new ForbiddenException('You can only access your own client verifications');
-    }
-    return record;
+    const record = await this.access.assertCaseAccess(physicalVerificationId, user);
+    const { session, attempt } = await this.orchestrator.manualCall({
+      record,
+      callType: extra.callType ?? 'RECALL',
+      origin: 'RECALL',
+      questionnaireId: extra.questionnaireId ?? null,
+      language: extra.language ?? null,
+      remarks: extra.remarks ?? null,
+      userId: user.sub ?? null,
+      visitId: visitId ?? null,
+    });
+    await this.logs.add(
+      physicalVerificationId,
+      'CALL_RECALLED',
+      `Customer recalled at ${maskMobile(session.customerMobile)}${extra.remarks ? ` — ${extra.remarks}` : ''}`,
+      user.sub ?? null,
+      { callRecordId: attempt?.id ?? null, sessionId: session.id },
+      visitId ?? null,
+    );
+    const [data] = attempt ? await this.reports.sanitizeAttempts([attempt], true) : [null];
+    return {
+      code: HttpStatus.CREATED,
+      message:
+        session.sessionStatus === 'QUEUED'
+          ? 'Recall queued: it will be placed when calling hours allow'
+          : 'Customer recall call initiated successfully',
+      data: { ...(data ?? {}), session: { id: session.id, status: session.sessionStatus, nextAttemptAt: session.nextAttemptAt } },
+    };
   }
 
-  private resolveCustomerMobile(record: PhysicalVerification): string | null {
-    const mobile = record.mobile?.trim() || record.applicant?.mobile?.trim();
-    return mobile || null;
+  async getCallsByPhysicalVerificationId(
+    physicalVerificationId: string,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<unknown[]>> {
+    const { calls } = await this.reports.caseCalls(physicalVerificationId, user);
+    return { code: HttpStatus.OK, message: 'Call history fetched successfully', data: calls };
   }
+
+  // ---------------------------------------------------------------------------
+  // Exotel StatusCallback (legacy flow, unchanged matching rules)
+  // ---------------------------------------------------------------------------
 
   private parseWebhookDate(value?: string | null): Date | null {
     if (!value?.trim()) return null;
     const parsed = new Date(value.replace(' ', 'T'));
     return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-
-  private mapWebhookStatus(status?: string | null): TelephonyCallStatus {
-    const normalized = (status ?? '').toLowerCase().replace(/-/g, '_');
-    switch (normalized) {
-      case 'queued':
-        return 'QUEUED';
-      case 'ringing':
-        return 'RINGING';
-      case 'in_progress':
-        return 'IN_PROGRESS';
-      case 'answered':
-        return 'ANSWERED';
-      case 'completed':
-        return 'COMPLETED';
-      case 'failed':
-        return 'FAILED';
-      case 'busy':
-        return 'BUSY';
-      case 'no_answer':
-        return 'NO_ANSWER';
-      default:
-        return 'IN_PROGRESS';
-    }
   }
 
   private parseDuration(payload: TelephonyWebhookPayload): number | null {
@@ -161,479 +198,158 @@ export class TelephonyService {
     return Number.isFinite(value) ? value : null;
   }
 
-  private callTypeLabel(callType: TelephonyCallType): string {
-    switch (callType) {
-      case 'INITIAL_SUBMISSION':
-        return 'Initial submission';
-      case 'AGENT_ASSIGNED':
-        return 'Agent assigned';
-      case 'FINAL_REPORT':
-        return 'Report completion';
-      case 'RECALL':
-        return 'Customer recall';
-      default:
-        return 'Customer call';
-    }
-  }
-
-  async makeCall(
-    physicalVerificationId: string,
-    callType: TelephonyCallType,
-    user: AuthedUser,
-    visitId?: string | null,
-  ): Promise<APIResponseInterface<PhysicalVerificationCall>> {
-    console.log('[TELEPHONY] ========== Manual makeCall START ==========');
-    console.log('[TELEPHONY] physicalVerificationId:', physicalVerificationId);
-    console.log('[TELEPHONY] callType:', callType);
-    console.log('[TELEPHONY] user:', { role: user.role, sub: user.sub });
-
-    const record = await this.assertAccess(physicalVerificationId, user);
-    const customerMobile = this.resolveCustomerMobile(record);
-    if (!customerMobile) {
-      console.error('[TELEPHONY] ERROR: Customer mobile missing on case', physicalVerificationId);
-      throw new NotFoundException('Customer mobile number is not available for this case');
-    }
-
-    const callRecord = await this.createAndDialCall({
-      physicalVerificationId,
-      visitId: visitId ?? null,
-      customerMobile,
-      callType,
-      createdBy: user.sub ?? null,
-    });
-
-    if (callRecord.status === 'FAILED') {
-      const errorMessage =
-        (callRecord.providerResponse?.error as string | undefined) ?? 'Call initiation failed';
-      console.error('[TELEPHONY] Manual makeCall FAILED:', errorMessage);
-      throw new BadRequestException(errorMessage);
-    }
-
-    console.log('[TELEPHONY] Manual makeCall SUCCESS:', {
-      callRecordId: callRecord.id,
-      callSid: callRecord.callSid,
-      status: callRecord.status,
-    });
-    console.log('[TELEPHONY] ========== Manual makeCall END ==========');
-
-    return {
-      code: HttpStatus.CREATED,
-      message: 'Outbound call initiated successfully',
-      data: callRecord,
-    };
-  }
-
-  private async createAndDialCall(params: {
-    physicalVerificationId: string;
-    visitId: string | null;
-    customerMobile: string;
-    callType: TelephonyCallType;
-    createdBy: string | null;
-  }): Promise<PhysicalVerificationCall> {
-    console.log('[TELEPHONY] ---------- createAndDialCall START ----------');
-    console.log('[TELEPHONY] Dial params:', {
-      physicalVerificationId: params.physicalVerificationId,
-      callType: params.callType,
-      customerMobile: params.customerMobile,
-      visitId: params.visitId,
-      createdBy: params.createdBy,
-    });
-
-    const callRecord = this.callRepo.create({
-      physicalVerificationId: params.physicalVerificationId,
-      visitId: params.visitId,
-      customerMobile: params.customerMobile,
-      callType: params.callType,
-      status: 'INITIATED',
-      createdBy: params.createdBy,
-    });
-    const saved = await this.callRepo.save(callRecord);
-    console.log('[TELEPHONY] Call record created:', saved.id, 'status=INITIATED');
-
-    await this.addPhysicalLog(
-      params.physicalVerificationId,
-      'AUTO_CALL_INITIATED',
-      `${this.callTypeLabel(params.callType)} call initiated to ${params.customerMobile}`,
-      params.createdBy,
-      { callRecordId: saved.id, callType: params.callType },
-      params.visitId,
-    );
-
-    try {
-      console.log('[TELEPHONY] Calling provider.makeCall()...');
-      const result = await this.provider.makeCall({
-        customerMobile: params.customerMobile,
-        callType: params.callType,
-        physicalVerificationId: params.physicalVerificationId,
-        visitId: params.visitId,
-        callRecordId: saved.id,
-        createdBy: params.createdBy,
-      });
-
-      saved.callSid = result.callSid;
-      saved.status = result.status;
-      saved.providerRequest = result.providerRequest;
-      saved.providerResponse = result.providerResponse;
-      saved.startTime = result.startTime ?? new Date();
-      const updated = await this.callRepo.save(saved);
-
-      console.log('[TELEPHONY] SUCCESS: Call dialed');
-      console.log('[TELEPHONY] Result:', {
-        callRecordId: updated.id,
-        callSid: updated.callSid,
-        status: updated.status,
-        customerMobile: updated.customerMobile,
-        callType: updated.callType,
-      });
-      console.log('[TELEPHONY] ---------- createAndDialCall END (SUCCESS) ----------');
-      return updated;
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Call initiation failed';
-      saved.status = 'FAILED';
-      saved.providerResponse = { error: message };
-      await this.callRepo.save(saved);
-
-      console.error('[TELEPHONY] ERROR: Dial failed');
-      console.error('[TELEPHONY] callRecordId:', saved.id);
-      console.error('[TELEPHONY] callType:', params.callType);
-      console.error('[TELEPHONY] customerMobile:', params.customerMobile);
-      console.error('[TELEPHONY] error:', message);
-      console.error('[TELEPHONY] ---------- createAndDialCall END (FAILED) ----------');
-
-      await this.addPhysicalLog(
-        params.physicalVerificationId,
-        'AUTO_CALL_FAILED',
-        `${this.callTypeLabel(params.callType)} call failed: ${message}`,
-        params.createdBy,
-        { callRecordId: saved.id, callType: params.callType, error: message },
-        params.visitId,
-      );
-
-      return saved;
-    }
-  }
-
-  /**
-   * Fire-and-forget helper used after client submit.
-   * Does not throw — verification submit must not be rolled back.
-   */
-  triggerInitialSubmissionCall(physicalVerificationId: string, createdBy?: string | null): void {
-    console.log('[TELEPHONY] Auto-trigger INITIAL_SUBMISSION for case:', physicalVerificationId);
-    void this.triggerAutoCall(physicalVerificationId, 'INITIAL_SUBMISSION', createdBy);
-  }
-
-  /**
-   * Fire-and-forget helper used after super admin complete().
-   */
-  triggerFinalReportCall(physicalVerificationId: string, createdBy?: string | null): void {
-    console.log('[TELEPHONY] Auto-trigger FINAL_REPORT for case:', physicalVerificationId);
-    void this.triggerAutoCall(physicalVerificationId, 'FINAL_REPORT', createdBy);
-  }
-
-  private async triggerAutoCall(
-    physicalVerificationId: string,
-    callType: TelephonyCallType,
-    createdBy?: string | null,
-  ): Promise<void> {
-    console.log('[TELEPHONY] ========== Auto call START ==========');
-    console.log('[TELEPHONY] Auto call:', { physicalVerificationId, callType, createdBy });
-
-    try {
-      const record = await this.physicalRepo.findOne({ where: { id: physicalVerificationId } });
-      if (!record) {
-        console.error('[TELEPHONY] ERROR: Physical verification not found:', physicalVerificationId);
-        return;
-      }
-
-      const customerMobile = this.resolveCustomerMobile(record);
-      if (!customerMobile) {
-        console.error('[TELEPHONY] ERROR: Customer mobile missing — skipping auto call');
-        await this.addPhysicalLog(
-          physicalVerificationId,
-          'AUTO_CALL_FAILED',
-          `${this.callTypeLabel(callType)} call skipped: customer mobile missing`,
-          createdBy ?? null,
-          { callType },
-        );
-        return;
-      }
-
-      console.log('[TELEPHONY] Auto call mobile resolved:', customerMobile);
-      const callRecord = await this.createAndDialCall({
-        physicalVerificationId,
-        visitId: null,
-        customerMobile,
-        callType,
-        createdBy: createdBy ?? null,
-      });
-
-      if (callRecord.status === 'FAILED') {
-        console.error('[TELEPHONY] Auto call FAILED for case:', physicalVerificationId, {
-          callRecordId: callRecord.id,
-          error: callRecord.providerResponse?.error,
-        });
-      } else {
-        console.log('[TELEPHONY] Auto call SUCCESS for case:', physicalVerificationId, {
-          callRecordId: callRecord.id,
-          callSid: callRecord.callSid,
-          status: callRecord.status,
-        });
-      }
-      console.log('[TELEPHONY] ========== Auto call END ==========');
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Auto call failed';
-      console.error('[TELEPHONY] Auto call EXCEPTION:', message);
-      console.error('[TELEPHONY] ========== Auto call END (EXCEPTION) ==========');
-      this.logger.warn(`Auto call (${callType}) failed for ${physicalVerificationId}: ${message}`);
-    }
-  }
-
-  async recall(
-    physicalVerificationId: string,
-    user: AuthedUser,
-    visitId?: string | null,
-  ): Promise<APIResponseInterface<PhysicalVerificationCall>> {
-    console.log('[TELEPHONY] ========== Recall START ==========');
-    console.log('[TELEPHONY] Recall request:', { physicalVerificationId, visitId, user: user.sub });
-
-    if (user.role !== Role.SUPER_ADMIN) {
-      console.error('[TELEPHONY] ERROR: Recall denied — not SUPER_ADMIN');
-      throw new ForbiddenException('Only super admin can recall customers');
-    }
-
-    const record = await this.assertAccess(physicalVerificationId, user);
-    const customerMobile = this.resolveCustomerMobile(record);
-    if (!customerMobile) {
-      console.error('[TELEPHONY] ERROR: Recall failed — customer mobile missing');
-      throw new NotFoundException('Customer mobile number is not available for this case');
-    }
-
-    const callRecord = await this.createAndDialCall({
-      physicalVerificationId,
-      visitId: visitId ?? null,
-      customerMobile,
-      callType: 'RECALL',
-      createdBy: user.sub ?? null,
-    });
-
-    if (callRecord.status === 'FAILED') {
-      const errorMessage =
-        (callRecord.providerResponse?.error as string | undefined) ?? 'Recall call failed';
-      console.error('[TELEPHONY] Recall FAILED:', errorMessage);
-      throw new BadRequestException(errorMessage);
-    }
-
-    await this.addPhysicalLog(
-      physicalVerificationId,
-      'CALL_RECALLED',
-      `Customer recalled at ${customerMobile}`,
-      user.sub ?? null,
-      { callRecordId: callRecord.id },
-      visitId ?? null,
-    );
-
-    console.log('[TELEPHONY] Recall SUCCESS:', {
-      callRecordId: callRecord.id,
-      callSid: callRecord.callSid,
-      status: callRecord.status,
-    });
-    console.log('[TELEPHONY] ========== Recall END ==========');
-
-    return {
-      code: HttpStatus.CREATED,
-      message: 'Customer recall call initiated successfully',
-      data: callRecord,
-    };
-  }
-
-  async getCallsByPhysicalVerificationId(
-    physicalVerificationId: string,
-    user: AuthedUser,
-  ): Promise<APIResponseInterface<PhysicalVerificationCall[]>> {
-    await this.assertAccess(physicalVerificationId, user);
-    const calls = await this.callRepo.find({
-      where: { physicalVerificationId },
-      order: { createdAt: 'DESC' },
-    });
-    return {
-      code: HttpStatus.OK,
-      message: 'Call history fetched successfully',
-      data: calls,
-    };
-  }
-
   async handleWebhook(
     payload?: TelephonyWebhookPayload | null,
   ): Promise<{ received: boolean; code?: number; message?: string }> {
-    console.log('[TELEPHONY] ========== Webhook START ==========');
-    console.log('[TELEPHONY] Webhook raw payload:', payload);
-
     // Exotel expects HTTP 200 even on empty/malformed callbacks — never throw.
     if (!payload || typeof payload !== 'object') {
-      console.warn(
-        '[TELEPHONY] WARNING: Webhook body is empty/undefined. ' +
-          'Exotel usually sends application/x-www-form-urlencoded. ' +
-          'Check reverse-proxy Content-Type / body forwarding.',
-      );
-      console.log('[TELEPHONY] ========== Webhook END (empty) ==========');
-      return {
-        code: HttpStatus.OK,
-        message: 'Webhook received (empty payload)',
-        received: true,
-      };
+      this.logger.warn('Exotel webhook body is empty — check reverse-proxy Content-Type / body forwarding');
+      return { code: HttpStatus.OK, message: 'Webhook received (empty payload)', received: true };
     }
 
-    const normalized = this.provider.handleWebhook(payload) ?? payload;
-    const callSid = String(normalized.CallSid ?? normalized['CallSid'] ?? '').trim() || undefined;
-    const customField =
-      String(normalized.CustomField ?? normalized['CustomField'] ?? '').trim() || undefined;
-    const statusRaw = String(normalized.Status ?? normalized['Status'] ?? '').trim() || undefined;
-    const recordingUrl =
-      String(normalized.RecordingUrl ?? normalized['RecordingUrl'] ?? '').trim() || undefined;
+    const exotel = this.registry.getExotel();
+    const normalized = exotel.handleWebhook(payload) ?? payload;
+    const callSid = String(normalized.CallSid ?? '').trim() || undefined;
+    const customField = String(normalized.CustomField ?? '').trim() || undefined;
+    const statusRaw = String(normalized.Status ?? '').trim() || undefined;
+    const recordingUrl = String(normalized.RecordingUrl ?? '').trim() || undefined;
 
-    console.log('[TELEPHONY] Webhook parsed:', {
-      callSid,
-      customField,
-      status: statusRaw,
-      recordingUrl: recordingUrl ?? null,
-    });
+    const dedupeKey = `exotel:${callSid ?? customField ?? 'none'}:${statusRaw ?? ''}:${recordingUrl ? 'rec' : ''}`;
+    try {
+      await this.webhookRepo.insert({
+        provider: 'exotel',
+        eventType: 'status',
+        dedupeKey: dedupeKey.slice(0, 191),
+        providerCallId: callSid ?? null,
+        callAttemptId: customField ?? null,
+        payload: normalized as QueryDeepPartialEntity<Record<string, unknown>>,
+        // Exotel does not sign callbacks; they are matched to an existing call record instead.
+        signatureValid: false,
+        processingStatus: 'RECEIVED',
+      });
+    } catch (error) {
+      const code = (error as { code?: string; driverError?: { code?: string } })?.code ??
+        (error as { driverError?: { code?: string } })?.driverError?.code;
+      if (code === 'ER_DUP_ENTRY') {
+        return { code: HttpStatus.OK, message: 'Webhook already processed', received: true };
+      }
+      // Missing audit table must not break the existing Exotel flow.
+      this.logger.warn(`Could not store Exotel webhook event: ${String(error)}`);
+    }
 
     let callRecord: PhysicalVerificationCall | null = null;
-    if (customField) {
-      callRecord = await this.callRepo.findOne({ where: { id: customField } });
-    }
-    if (!callRecord && callSid) {
-      callRecord = await this.callRepo.findOne({ where: { callSid } });
-    }
+    if (customField) callRecord = await this.callRepo.findOne({ where: { id: customField } });
+    if (!callRecord && callSid) callRecord = await this.callRepo.findOne({ where: { callSid } });
     if (!callRecord) {
-      console.warn(
-        '[TELEPHONY] Webhook for UNKNOWN call — CallSid:',
-        callSid,
-        'CustomField:',
-        customField,
-      );
-      this.logger.warn(`Webhook received for unknown call: ${callSid ?? customField ?? 'n/a'}`);
-      console.log('[TELEPHONY] ========== Webhook END (unknown) ==========');
-      return {
-        code: HttpStatus.OK,
-        message: 'Webhook received (unknown call)',
-        received: true,
-      };
+      this.logger.warn(`Exotel webhook received for unknown call: ${callSid ?? customField ?? 'n/a'}`);
+      await this.markWebhook(dedupeKey, 'IGNORED', 'Unknown call');
+      return { code: HttpStatus.OK, message: 'Webhook received (unknown call)', received: true };
     }
 
-    console.log('[TELEPHONY] Matched call record:', {
-      callRecordId: callRecord.id,
-      callType: callRecord.callType,
-      previousStatus: callRecord.status,
-      physicalVerificationId: callRecord.physicalVerificationId,
-    });
-
-    const status = this.mapWebhookStatus(statusRaw);
+    const wasTerminal = TERMINAL_CALL_STATUSES.includes(callRecord.status);
+    const status: TelephonyCallStatus = exotel.normalizeWebhookStatus(statusRaw);
     callRecord.status = status;
+    callRecord.rawProviderStatus = statusRaw ?? callRecord.rawProviderStatus ?? null;
     callRecord.callSid = callSid ?? callRecord.callSid;
-    callRecord.startTime =
-      this.parseWebhookDate(
-        String(normalized.StartTime ?? normalized['StartTime'] ?? '') || null,
-      ) ??
-      callRecord.startTime ??
-      new Date();
-    callRecord.endTime =
-      this.parseWebhookDate(String(normalized.EndTime ?? normalized['EndTime'] ?? '') || null) ??
-      callRecord.endTime;
-
+    callRecord.providerCallId = callRecord.providerCallId ?? callRecord.callSid;
+    callRecord.startTime = this.parseWebhookDate(String(normalized.StartTime ?? '') || null) ?? callRecord.startTime ?? new Date();
+    callRecord.endTime = this.parseWebhookDate(String(normalized.EndTime ?? '') || null) ?? callRecord.endTime;
     const duration = this.parseDuration(normalized);
-    if (duration != null) {
-      callRecord.recordingDuration = duration;
-    }
+    if (duration != null) callRecord.recordingDuration = duration;
 
     if (recordingUrl) {
       const hadRecording = !!callRecord.recordingUrl;
       callRecord.recordingUrl = recordingUrl;
-      console.log('[TELEPHONY] Recording URL received:', callRecord.recordingUrl);
       if (!hadRecording) {
-        await this.addPhysicalLog(
+        await this.logs.add(
           callRecord.physicalVerificationId,
           'RECORDING_RECEIVED',
-          `Call recording received for ${this.callTypeLabel(callRecord.callType)}`,
+          `Call recording received for ${callTypeLabel(callRecord.callType)}`,
           callRecord.createdBy,
           { callRecordId: callRecord.id, callSid: callRecord.callSid },
           callRecord.visitId,
         );
       }
     }
-
-    callRecord.providerResponse = {
-      ...(callRecord.providerResponse ?? {}),
-      lastWebhook: normalized,
-    };
+    callRecord.providerResponse = { ...(callRecord.providerResponse ?? {}), lastWebhook: normalized };
     await this.callRepo.save(callRecord);
 
-    console.log('[TELEPHONY] Webhook updated call:', {
-      callRecordId: callRecord.id,
-      callSid: callRecord.callSid,
-      status,
-      duration: callRecord.recordingDuration,
-      hasRecording: !!callRecord.recordingUrl,
-    });
-
-    if (TERMINAL_STATUSES.includes(status)) {
-      const logAction: PhysicalLogAction =
-        status === 'COMPLETED' ? 'AUTO_CALL_COMPLETED' : 'AUTO_CALL_FAILED';
-      const logMessage =
-        status === 'COMPLETED'
-          ? `${this.callTypeLabel(callRecord.callType)} call completed`
-          : `${this.callTypeLabel(callRecord.callType)} call ended with status ${status}`;
-
-      if (status === 'COMPLETED') {
-        console.log('[TELEPHONY] SUCCESS: Call completed —', logMessage);
-      } else {
-        console.error('[TELEPHONY] ERROR: Call terminal failure —', logMessage);
-      }
-
-      await this.addPhysicalLog(
+    if (TERMINAL_CALL_STATUSES.includes(status) && !wasTerminal) {
+      await this.logs.add(
         callRecord.physicalVerificationId,
-        logAction,
-        logMessage,
+        status === 'COMPLETED' ? 'AUTO_CALL_COMPLETED' : 'AUTO_CALL_FAILED',
+        status === 'COMPLETED'
+          ? `${callTypeLabel(callRecord.callType)} call completed`
+          : `${callTypeLabel(callRecord.callType)} call ended with status ${status}`,
         callRecord.createdBy,
-        {
-          callRecordId: callRecord.id,
-          callSid: callRecord.callSid,
-          status,
-          duration: callRecord.recordingDuration,
-        },
+        { callRecordId: callRecord.id, callSid: callRecord.callSid, status, duration: callRecord.recordingDuration },
         callRecord.visitId,
       );
+      if (callRecord.sessionId) {
+        await this.orchestrator.applyOutcome(callRecord.sessionId, status);
+      }
     }
-
-    console.log('[TELEPHONY] ========== Webhook END ==========');
-    return {
-      code: HttpStatus.OK,
-      message: 'Webhook processed',
-      received: true,
-    };
+    await this.markWebhook(dedupeKey, 'PROCESSED', null);
+    return { code: HttpStatus.OK, message: 'Webhook processed', received: true };
   }
 
-  async getRecordingBuffer(callRecordId: string, user: AuthedUser): Promise<Buffer> {
-    console.log('[TELEPHONY] getRecordingBuffer:', callRecordId);
+  private async markWebhook(dedupeKey: string, status: 'PROCESSED' | 'IGNORED', error: string | null) {
+    await this.webhookRepo
+      .update({ dedupeKey: dedupeKey.slice(0, 191) }, { processingStatus: status, errorMessage: error, processedAt: new Date() })
+      .catch(() => undefined);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Recordings
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Streams a recording after the same case-visibility checks as call history.
+   * Local copies are preferred; legacy Exotel recordings are proxied.
+   */
+  async getRecordingStream(callRecordId: string, user: AuthedUser, opts: { download?: boolean } = {}): Promise<RecordingStream> {
     const callRecord = await this.callRepo.findOne({ where: { id: callRecordId } });
-    if (!callRecord) {
-      console.error('[TELEPHONY] ERROR: Call record not found:', callRecordId);
-      throw new NotFoundException('Call record not found');
-    }
-    await this.assertAccess(callRecord.physicalVerificationId, user);
-    if (!callRecord.recordingUrl?.trim()) {
-      console.error('[TELEPHONY] ERROR: Recording URL missing for call:', callRecordId);
-      throw new NotFoundException('Recording is not available for this call');
+    if (!callRecord) throw new NotFoundException('Call record not found');
+    await this.access.assertCaseAccess(callRecord.physicalVerificationId, user);
+    if (opts.download && !(await this.access.has(user, 'DOWNLOAD_CALL_RECORDING'))) {
+      throw new ForbiddenException('You are not allowed to download call recordings');
     }
 
-    try {
-      const buffer = await this.provider.downloadRecording(callRecord.recordingUrl);
-      console.log('[TELEPHONY] Recording download SUCCESS: bytes=', buffer.length);
-      return buffer;
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Recording download failed';
-      console.error('[TELEPHONY] Recording download ERROR:', message);
-      throw error;
+    const local = await this.recordings.latestDownloadedForAttempt(callRecord.id);
+    let result: RecordingStream | null = null;
+    if (local) {
+      const file = this.recordings.openLocal(local);
+      result = { stream: file.stream, contentType: file.contentType, size: file.size || null, fileName: file.fileName };
+    } else if ((callRecord.provider ?? 'exotel') === 'exotel' && callRecord.recordingUrl?.trim()) {
+      const remote = await this.registry.getExotel().getRecording(callRecord.recordingUrl);
+      result = {
+        stream: remote.stream,
+        contentType: remote.contentType?.startsWith('audio/') ? remote.contentType : 'audio/mpeg',
+        size: remote.contentLength,
+        fileName: `CALL-${callRecord.id}.mp3`,
+      };
     }
+    if (!result) {
+      const pending = await this.recordings.forAttempt(callRecord.id);
+      throw new NotFoundException(
+        pending && ['PENDING', 'DOWNLOADING'].includes(pending.downloadStatus)
+          ? 'Recording is still being processed'
+          : 'Recording is not available for this call',
+      );
+    }
+    if (opts.download) {
+      await this.logs.add(callRecord.physicalVerificationId, 'RECORDING_ACCESSED', 'Call recording downloaded', user.sub ?? null, {
+        callRecordId: callRecord.id,
+      });
+    }
+    return result;
+  }
+
+  /** @deprecated Use getRecordingStream; kept for callers expecting a Buffer. */
+  async getRecordingBuffer(callRecordId: string, user: AuthedUser): Promise<Buffer> {
+    const { stream } = await this.getRecordingStream(callRecordId, user);
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(Buffer.from(chunk as Buffer));
+    return Buffer.concat(chunks);
   }
 }

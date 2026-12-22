@@ -15,7 +15,6 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import type { Request as ExpressRequest } from 'express';
-import { Readable } from 'stream';
 import { TelephonyService } from '../telephony.service';
 import { MakeCallDto } from '../dto/make-call.dto';
 import { RecallCallDto } from '../dto/recall-call.dto';
@@ -109,10 +108,11 @@ export class ExotelController {
     @Param('callRecordId') callRecordId: string,
     @Request() req: AuthedReq,
   ): Promise<StreamableFile> {
-    const buffer = await this.telephonyService.getRecordingBuffer(callRecordId, req.user);
-    return new StreamableFile(Readable.from(buffer), {
-      type: 'audio/mpeg',
+    const recording = await this.telephonyService.getRecordingStream(callRecordId, req.user);
+    return new StreamableFile(recording.stream, {
+      type: recording.contentType,
       disposition: 'inline',
+      length: recording.size ?? undefined,
     });
   }
 

@@ -239,6 +239,63 @@ export const APP_MODULE_CATALOG: AppModuleCatalogEntry[] = [
   },
 
   {
+    name: 'Customer Calling',
+    code: 'GROUP_CUSTOMER_CALLING',
+    description: 'Automated customer calls, questionnaires, recordings and telephony provider',
+    sortOrder: 82,
+    isGroup: true,
+  },
+  {
+    name: 'Calling Dashboard & Reports',
+    code: 'CALL_DASHBOARD',
+    description: 'View calling dashboard / reports (VIEW); export call reports (EDIT)',
+    sortOrder: 83,
+    parentCode: 'GROUP_CUSTOMER_CALLING',
+  },
+  {
+    name: 'Calling Configurations',
+    code: 'CALLING_CONFIGURATION',
+    description: 'Status-triggered calling rules by verification type / sub-type',
+    sortOrder: 84,
+    parentCode: 'GROUP_CUSTOMER_CALLING',
+  },
+  {
+    name: 'Call Questionnaires',
+    code: 'CALLING_QUESTIONNAIRE',
+    description: 'Build and manage DTMF questionnaires (drafts)',
+    sortOrder: 85,
+    parentCode: 'GROUP_CUSTOMER_CALLING',
+  },
+  {
+    name: 'Publish Questionnaires',
+    code: 'CALLING_QUESTIONNAIRE_PUBLISH',
+    description: 'Publish / archive questionnaire versions (EDIT)',
+    sortOrder: 86,
+    parentCode: 'GROUP_CUSTOMER_CALLING',
+  },
+  {
+    name: 'Customer Call Operations',
+    code: 'CUSTOMER_CALL_OPERATIONS',
+    description: 'Manual call / recall customer (ADD); retry a call (EDIT)',
+    sortOrder: 87,
+    parentCode: 'GROUP_CUSTOMER_CALLING',
+  },
+  {
+    name: 'Call History & Recordings',
+    code: 'CALL_HISTORY',
+    description: 'Call history, IVR responses, playback (VIEW); download recordings (EDIT)',
+    sortOrder: 88,
+    parentCode: 'GROUP_CUSTOMER_CALLING',
+  },
+  {
+    name: 'Telephony Provider',
+    code: 'TELEPHONY_PROVIDER',
+    description: 'Provider status (VIEW); connectivity tests and suppression list (EDIT)',
+    sortOrder: 89,
+    parentCode: 'GROUP_CUSTOMER_CALLING',
+  },
+
+  {
     name: 'Settings',
     code: 'SETTINGS',
     description: 'Application settings, holidays, offer letter config',
@@ -280,6 +337,14 @@ export const PLATFORM_ONLY_MODULE_CODES = new Set([
   'PV_DOCUMENT_REVIEW',
   'PV_CASE_REVIEW',
   'PV_FINAL_REPORT',
+  'GROUP_CUSTOMER_CALLING',
+  'CALL_DASHBOARD',
+  'CALLING_CONFIGURATION',
+  'CALLING_QUESTIONNAIRE',
+  'CALLING_QUESTIONNAIRE_PUBLISH',
+  'CUSTOMER_CALL_OPERATIONS',
+  'CALL_HISTORY',
+  'TELEPHONY_PROVIDER',
 ]);
 
 /** PV workflow modules; roles that had VERIFICATION EDIT get them once when first created. */

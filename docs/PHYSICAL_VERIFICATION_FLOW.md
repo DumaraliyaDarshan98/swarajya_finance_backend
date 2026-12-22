@@ -1,286 +1,324 @@
-# Physical Verification — Full Flow
+# Physical Verification — End-to-End Flow (with Customer Calling System)
 
-End-to-end documentation for the Swarajya Finance **physical verification** feature. This covers the parent/child visit model, role-based workflows, and how backend APIs map to frontend screens.
-
-| Document | Scope |
-|----------|--------|
-| [PHYSICAL_VERIFICATION_BACKEND.md](./PHYSICAL_VERIFICATION_BACKEND.md) | Entities, APIs, services, status machine, report & wallet |
-| [PHYSICAL_VERIFICATION_FRONTEND.md](./PHYSICAL_VERIFICATION_FRONTEND.md) | Routes, components, UI modes, service calls |
-
-**Codebases:**
-- Backend: `swarajya_finance_backend/src/modules/physical-verification/`
-- Frontend: `swarajya_finance_frontend/src/app/` (client-admin, super-admin, field-agent, shared)
+This document describes how a physical verification (PV) request moves through the platform: who does what, which statuses it passes through, who is notified, and when the customer is called automatically through Exotel. It reflects the code as of 21 Dec 2026.
 
 ---
 
-## 1. What Is Physical Verification?
+## 1. Roles
 
-A client admin creates a **physical verification case** for a loan applicant. The case may require verification at one or two addresses:
+| Role | Who | What they do in PV |
+|---|---|---|
+| **Client** (Client Admin / Client User) | The bank or NBFC | Creates the request, submits it, corrects documents, views the report and call history |
+| **Sampler** (Internal User) | Staff assigned to one or more clients | Reviews new requests, assigns field agents, reviews visits and documents, sets the final status, generates the report |
+| **Team Leader** (Internal User) | Staff above samplers in the reporting hierarchy | Sees and can act on everything their samplers handle |
+| **Field Agent** | Staff who reports to a sampler | Marks attendance, travels to addresses, fills the questionnaire, uploads evidence |
+| **Super Admin** | Platform owner | Sees everything; the only role that can manually call or recall a customer |
 
-- **Residential** (home)
-- **Office** (workplace)
+**Visibility rules (enforced in backend queries):**
+- A client sees only its own requests.
+- A sampler sees requests of the clients assigned to them.
+- A team leader sees everything their samplers see.
+- A field agent sees only visits assigned to them.
+- Unsubmitted drafts are hidden from staff, except the person who created the draft (and anyone above them).
 
-When the client **submits** the case, the backend creates one **visit** per enabled address. Super admin assigns a **field agent** to each visit. The agent travels to the location, fills a verification form, and submits. Super admin **approves or rejects** each visit. When **all visits are approved**, super admin **completes** the case — a report is generated and field agents are credited in their wallet.
-
----
-
-## 2. Data Model (Parent + Visits)
-
-```
-physical_verifications (parent)
-├── applicant / coApplicant (JSON)
-├── priority: HIGH | MEDIUM | LOW
-├── status (rolled up from visits)
-├── reportPayload (after complete)
-└── visits[]
-    ├── physical_verification_visits (RESIDENTIAL)
-    │   ├── addressSnapshot
-    │   ├── assignedFieldAgentUserId
-    │   ├── fieldAgentSubmission (form + GPS + photos)
-    │   └── status (per visit)
-    └── physical_verification_visits (OFFICE)
-        └── ...
-```
-
-| Layer | Table / entity | Purpose |
-|-------|----------------|---------|
-| Parent | `physical_verifications` | Client intake, priority, final report, rolled-up status |
-| Child | `physical_verification_visits` | One row per address; agent assignment & submission |
-| Audit | `physical_logs` | Action history (optional `visitId` scope) |
-
-> **Legacy note:** Parent-level `assignedFieldAgentUserId` and `fieldAgentSubmission` still exist for older single-address flows. The **current primary flow** is visit-based after client submit.
+**Example hierarchy:** T1 (team leader) ← S1 (C1), S2 (C2, C3); F1 → S1; F2 → S2.
 
 ---
 
-## 3. Roles & Responsibilities
+## 2. The flow at a glance
 
-| Role | What they do |
-|------|----------------|
-| **Client Admin / Client User** | Create case, save draft, submit for verification, view report when completed |
-| **Super Admin** | Assign agents per visit, monitor live GPS, approve/reject visits, generate report (complete) |
-| **Field Agent** | Accept visit, start trip, capture location, fill verification form, submit |
+```mermaid
+flowchart TD
+    A[Client creates request<br/>status: DRAFT] -->|Submit| B[Visits created<br/>one per unique address,<br/>applicant + co-applicant within 500 m grouped]
+    B --> C{FIELD mode and<br/>exactly 1 visit?}
+    C -->|Yes| D[Auto-assign to nearest agent<br/>in the sampler's team]
+    C -->|No| E[Sampler Review<br/>status: IN_PROGRESS]
+    E -->|Sampler assigns some visits| F[Partial Assign<br/>PARTIAL_ASSIGNED]
+    F -->|All visits assigned| G[On Field<br/>ASSIGNED]
+    D --> G
+    E -->|Sampler assigns all| G
+    G --> H[Agent: start trip → end trip → questionnaire + photos → submit]
+    H --> I[Pending Case Review<br/>AGENT_SUBMITTED]
+    I -->|Sampler rejects a visit| J[Revisit<br/>REJECTED]
+    J -->|Sampler re-assigns| G
+    I -->|All visits approved| K[Ready for Report<br/>APPROVED]
+    K --> L[Sampler reviews documents<br/>remark mandatory]
+    L --> M[Sampler sets final status<br/>POSITIVE / NEGATIVE / REFER]
+    M --> N[Report generated<br/>REPORT_GENERATED]
+
+    B -. auto call .-> X1((📞 Initial submission call))
+    N -. auto call .-> X2((📞 Final report call))
+```
 
 ---
 
-## 4. Status Lifecycle
+## 3. Step by step
 
-### 4.1 Visit status (field work unit)
+### Step 1 — Client creates the request (DRAFT)
+- **Request details:** request number, product, verification type and sub-category, priority, and the mode:
+  - `FIELD` — site visits only.
+  - `DOCUMENT` — document checks only.
+  - `FIELD_AND_DOCUMENT` — both.
+- **Parties:** the applicant, plus an optional co-applicant. Each has a name, a mobile number, and **up to 10 addresses**, each residential or office. An address can carry a pinned map location.
+- **Documents:** each can be tied to a specific address or to the whole case.
+- **Remarks:** each can be tied to a specific address or to the whole case.
+- **Editing:** the client can edit freely while the request is a draft. Staff cannot see it yet.
 
-```
-IN_PROGRESS          ← created when client submits parent
-    │
-    ▼ assign agent
-AGENT_ASSIGNED
-    │
-    ▼ start trip / save draft
-AGENT_DRAFT
-    │
-    ▼ submit form
-AGENT_SUBMITTED
-    │
-    ├── approve ──► APPROVED
-    └── reject  ──► REJECTED
-```
+### Step 2 — Client submits
+What happens, in order:
+1. **Status changes** from DRAFT to submitted. This is atomic, so a double-click or two tabs still give one submission.
+2. **Visits are created:**
+   - One visit per unique address. The same house entered twice becomes one visit.
+   - An applicant address and a co-applicant address **of the same type within 500 m** become one visit; each person's address is kept on it.
+   - Offices and residences are never merged.
+3. **Sampler notified:** the client's sampler gets an in-app notification (live in the browser) and an email: "New verification request …".
+4. **📞 Customer called:** the **Initial submission** call is placed to the customer (see section 5).
+5. **Auto-assign check:** if the case is `FIELD` mode and has **exactly one visit**, it is auto-assigned. Otherwise it waits for the sampler.
 
-Agent can **decline** from `AGENT_ASSIGNED` or `AGENT_DRAFT` → visit returns to `IN_PROGRESS` (unassigned).
+**After submit:**
+- The client can only correct **documents**; other details are locked.
+- Submitting again never wipes existing agent assignments.
 
-### 4.2 Parent status (rolled up from visits)
+### Step 3 — Assignment
+- **Auto-assign** (single-address field cases only) picks an agent who:
+  - reports to the client's sampler,
+  - is active and checked in today,
+  - is within 40 km, or matches the pincode/city when no GPS is available.
 
-| Visit states | Parent status |
-|--------------|---------------|
-| Any `REJECTED` | `REJECTED` |
-| All `APPROVED` | `APPROVED` |
-| All/mix submitted | `AGENT_SUBMITTED` |
-| Any draft | `AGENT_DRAFT` |
-| Any assigned | `AGENT_ASSIGNED` |
-| Otherwise | `IN_PROGRESS` |
+  Among those, the least busy agent wins. If the client has no sampler assigned, all active agents are considered, and a warning is logged.
+- **Manual assign:** the sampler picks an agent per visit, and only agents in their own team are allowed.
+- **Assignment rules:**
+  - Assigning the same agent again changes nothing.
+  - If two people assign the same visit at the same moment, one of them gets "just updated by someone else".
+- **Notification:** the agent gets an in-app notification and an email: "New case assigned".
+- **Case status follows the visits:**
 
-### 4.3 Report completion
+| Visits assigned | Case status | Shown as |
+|---|---|---|
+| None | `IN_PROGRESS` | Sampler Review / Pending Assignment |
+| Some | `PARTIAL_ASSIGNED` | Partial Assign |
+| All | `ASSIGNED` | On Field |
 
-```
-All visits APPROVED
-    │
-    ▼ POST /:id/complete (Super Admin)
-REPORT_GENERATED
-    ├── reportPayload saved on parent
-    └── wallet credit ₹50 per visit agent
-```
+- **Agent declines:**
+  - On a single-address field case, auto-assign tries another agent; after 3 attempts it needs manual assignment.
+  - Otherwise the visit waits for manual assignment.
 
-**Client-visible “Completed”** = `REPORT_GENERATED`. Edit is disabled; only report view is shown.
+### Step 4 — Field agent work
+1. **Attendance check-in:** selfie, plus where they are (residence, office or current GPS). Location is stored.
+2. **Case list:**
+   - Each visit shows the request number, Applicant / Co-applicant names, and a **road ETA**. The ETA comes from Google Distance Matrix when a key is set, otherwise OSRM. If routing fails, the card shows an approximate distance only.
+   - The app sends a location ping each time it gets a GPS fix.
+3. **Start trip → End trip:** the route is tracked from start to end.
+4. **Questionnaire and photos → Submit:**
+   - Answers are scored against the expected answers.
+   - If every visit scores above the template's auto-approve threshold, the case can complete automatically, with final status **POSITIVE by System**.
+   - Otherwise the visit goes to the sampler for review.
+5. **7 PM auto check-out:** after 19:00 IST, any agent still checked in with no visit in progress is checked out automatically, at their last known location.
 
----
+### Step 5 — Visit review (sampler)
+- **Approve:** the agent is notified "Case approved".
+- **Reject (reason required):**
+  - The visit becomes `REJECTED` and the case shows **Revisit**.
+  - The agent is notified.
+  - The visit stays locked until the sampler **re-assigns** it (to the same or another agent). The agent then does a new trip and submits again.
+- **History:** every decision is logged with the visit, the reviewer and the reason.
+- When **all** visits are approved, the case becomes `APPROVED` (**Ready for Report**).
 
-## 5. End-to-End Flow (Step by Step)
+### Step 6 — Document review (sampler)
+- Each document is approved or rejected, and **a remark is mandatory in both cases**.
+- The agents on that address and the client see the result.
+- The report cannot be generated while any document is unapproved.
 
-### Phase A — Client intake
-
-1. Client opens **Physical Verification List** → **New case**.
-2. Fills applicant details, enables residential and/or office address, sets **priority**, document checklist, remark.
-3. **Save Draft** → parent `DRAFT`.
-4. **Submit for Verification** → parent `IN_PROGRESS`, visits created (1 or 2).
-5. **Telephony (side effect):** backend triggers an automatic Exotel outbound call (`INITIAL_SUBMISSION`) to `physical_verifications.mobile`. Call failure does **not** roll back submit.
-
-### Phase B — Super admin assignment
-
-1. Super admin opens case **View** → sees per-visit cards.
-2. For each visit: **Assign field agent** (`POST /visits/:visitId/assign-agent`).
-3. Visit status → `AGENT_ASSIGNED`; parent rolls up accordingly.
-
-### Phase C — Field agent execution
-
-1. Agent opens **Assigned Physical Cases** (visit list).
-2. **Start case** → GPS captured → `POST /visits/:visitId/start-trip` → live map (`?mode=trip`).
-3. Agent drives; location pings every ~60s (`PATCH /visits/:visitId/agent-tracking`).
-4. **End trip** → `POST /visits/:visitId/end-trip` → verification form opens.
-5. **Save draft** or **Submit details** → visit `AGENT_SUBMITTED`.
-6. After submit, agent uses **Submitted** button → read-only view (map, form, admin comments).
-
-### Phase D — Super admin review
-
-1. Super admin reviews each visit submission on case view.
-2. **Approve** (`POST /visits/:visitId/approve`) or **Reject** with reason/note.
-3. When **all visits** are `APPROVED` → **Complete** / Generate report.
-
-### Phase E — Report & wallet
-
-1. `POST /physical-verifications/:id/complete` builds `reportPayload`.
-2. Parent → `REPORT_GENERATED`.
-3. Each visit’s assigned agent receives **₹50** wallet credit (idempotent per visit).
-4. **Telephony (side effect):** automatic Exotel outbound call (`FINAL_REPORT`) to customer mobile. Call failure does **not** roll back complete.
-5. Client admin sees **Report** button only (no edit).
-
-### Phase F — Customer call history (optional)
-
-1. Super Admin can **Recall Customer** from case view (`POST /physical-verifications/:id/recall` or `POST /exotel/recall`).
-2. Exotel posts status/recording updates to `POST /exotel/webhook`.
-3. Super Admin and Client Admin can listen to recordings from **Customer Call History** UI.
+### Step 7 — Final status and report
+- The sampler sets the **final status**: `POSITIVE`, `NEGATIVE` or `REFER`, with a remark.
+  - It can be changed until the report is generated.
+  - Every change is kept in the history.
+- **Generate report** requires: all visits approved, all documents approved, and a final status. It requires the `PV_FINAL_REPORT` permission.
+- **On generation:**
+  1. Status becomes `REPORT_GENERATED`, and the final status is locked.
+  2. The field agent's wallet is credited for the completed case.
+  3. **📞 Customer called:** the **Final report** call is placed (see section 5).
+  4. The client sees the report, including the final status, who set it and when.
 
 ---
 
-## 6. Flow Diagram
+## 4. Status reference
+
+| Status | Meaning | Dashboard bucket |
+|---|---|---|
+| `DRAFT` | Saved, not submitted | Draft |
+| `IN_PROGRESS` | Submitted, no visit assigned | Sampler Review / Pending Assignment |
+| `PARTIAL_ASSIGNED` | Some visits assigned | Partial Assign |
+| `ASSIGNED` / `AGENT_ASSIGNED` / `AGENT_DRAFT` | Agents working | On Field |
+| `AGENT_SUBMITTED` | Agent submitted, waiting for review | Pending Case Review |
+| `REJECTED` | A visit was rejected | Revisit |
+| `APPROVED` | All visits approved | Ready for Report |
+| `REPORT_GENERATED` | Report done | Completed |
+| `ON_HOLD` | Paused by staff | On Hold |
+| `CANCEL` / `FAILED` | Stopped | Cancelled |
+
+The lists and dashboards show these buckets as filter chips with counts. Counting and filtering happen in the backend.
+
+---
+
+## 5. Customer calling system (Exotel)
+
+### 5.1 What it does
+The platform automatically phones the **customer (applicant)** at key moments. It plays a pre-recorded message configured as an **Exotel call flow**. Each call is stored with its status, duration and recording, and appears in the case's **Call history**.
+
+### 5.2 Which calls happen and when
+
+| Call type | Trigger | Automatic? | Exotel flow setting |
+|---|---|---|---|
+| **Initial submission** | A request is submitted (step 2) | ✅ Yes | `EXOTEL_FLOW_APP_ID_INITIAL_SUBMISSION` |
+| **Final report** | Report generated (step 7), manually or automatically | ✅ Yes | `EXOTEL_FLOW_APP_ID_FINAL_REPORT` |
+| **Recall** | Super Admin presses **Recall customer** in Call history | Manual | `EXOTEL_FLOW_APP_ID_RECALL` |
+| **Agent assigned** | Only through the manual call API (`POST /exotel/call`) | ❌ Not triggered automatically | `EXOTEL_FLOW_APP_ID_AGENT_ASSIGNED` |
+| **Custom** | Only through the manual call API | Manual | `EXOTEL_FLOW_APP_ID_CUSTOM` |
+
+**Phone number used:** the case's mobile number, or else the applicant's mobile. If neither exists, the call is **skipped**, and "call skipped: customer mobile missing" is logged in the case history.
+
+**Re-submission:** the initial submission call also fires when a case is re-submitted after being put on hold.
+
+### 5.3 How a call works
 
 ```mermaid
 sequenceDiagram
-  participant CA as Client Admin
-  participant API as Backend API
-  participant TEL as Telephony (Exotel)
-  participant SA as Super Admin
-  participant FA as Field Agent
+    participant PV as PV service
+    participant TS as Telephony service
+    participant DB as physical_verification_calls
+    participant EX as Exotel API
+    participant C as Customer phone
+    participant WH as /api/exotel/webhook
 
-  CA->>API: POST create / PATCH update (DRAFT)
-  CA->>API: POST submit
-  API-->>API: Create visits (RESIDENTIAL/OFFICE)
-  API-->>TEL: Auto call INITIAL_SUBMISSION (non-blocking)
-  API-->>CA: IN_PROGRESS
-
-  SA->>API: POST visits/:id/assign-agent
-  API-->>FA: Visit AGENT_ASSIGNED
-
-  FA->>API: POST visits/:id/start-trip
-  FA->>API: PATCH agent-tracking (GPS pings)
-  FA->>API: POST visits/:id/end-trip
-  FA->>API: PATCH field-agent-submission (draft)
-  FA->>API: POST field-agent-submit
-  API-->>SA: Visit AGENT_SUBMITTED
-
-  SA->>API: POST visits/:id/approve (each visit)
-  SA->>API: POST :id/complete
-  API-->>API: reportPayload + REPORT_GENERATED
-  API-->>TEL: Auto call FINAL_REPORT (non-blocking)
-  API-->>FA: Wallet credit ₹50/visit
-  CA->>API: GET :id (report)
-  TEL-->>API: POST /exotel/webhook (status + recording)
+    PV->>TS: trigger call (case id, call type)
+    TS->>DB: save call record (status INITIATED)
+    TS->>DB: case log "… call initiated to <mobile>"
+    TS->>EX: POST /v1/Accounts/{sid}/Calls/connect<br/>From=customer, CallerId=ExoPhone,<br/>Url=flow for this call type, CustomField=call record id,<br/>StatusCallback=webhook
+    EX-->>TS: CallSid + initial status (QUEUED / RINGING)
+    TS->>DB: store CallSid, status, request/response
+    EX->>C: rings customer → plays flow message (recorded)
+    EX->>WH: status updates (CallSid, Status, Duration, RecordingUrl)
+    WH->>DB: update status, times, duration, recording URL
+    WH->>DB: case log: completed / ended with BUSY, NO_ANSWER, FAILED / recording received
 ```
 
----
+**Key points:**
+- **Fire-and-forget:** automatic calls run in the background. A failed call never blocks or rolls back the submit or the report.
+- **Matching webhooks to calls:** Exotel echoes the call record ID in `CustomField`, so status updates are matched to the right call; `CallSid` is the fallback.
+- **Webhook always returns 200:** Exotel's callback always gets HTTP 200, even if the payload is empty or the call is unknown, so Exotel doesn't retry.
+- **Phone formats:**
+  - Customer numbers are normalised to `0XXXXXXXXXX`; `9876543210`, `+919876543210` and `09876543210` are all accepted.
+  - The caller ID (ExoPhone) has spaces and dashes stripped.
 
-## 7. Priority
+### 5.4 Call statuses
 
-Set on client form: `HIGH` | `MEDIUM` | `LOW` (default `MEDIUM`).
+| Status | Meaning |
+|---|---|
+| `INITIATED` | Record created, request being sent to Exotel |
+| `QUEUED` / `RINGING` / `IN_PROGRESS` / `ANSWERED` | Call in progress (from Exotel) |
+| `COMPLETED` | Call finished. Logged as "call completed" |
+| `BUSY` / `NO_ANSWER` / `FAILED` | Call ended without success. Logged as "ended with status …" |
 
-Shown as colored badges on client list and field agent case list.
+If Exotel rejects the request (wrong credentials, missing flow ID, invalid number), the call is marked `FAILED`. The Exotel error message is stored, and "call failed: …" appears in the case history.
 
----
+### 5.5 Recordings
+- **Enabling:** recording is switched on **inside the Exotel flow** (the API call does not request it).
+- **Storage:** when Exotel sends `RecordingUrl` in the webhook, it is saved on the call, and "Call recording received" is logged.
+- **Playback:** the Call history panel plays the recording through `GET /api/exotel/recordings/:callId/audio`. The backend downloads it from Exotel with the account credentials, so the browser never sees them. Access follows the same case-visibility rules.
 
-## 8. GPS & Map
+### 5.6 Who can see and do what
 
-| Stage | Who sees map | Mode |
-|-------|--------------|------|
-| Active trip | Field agent | Live tracking, end trip |
-| Live monitoring | Super admin | Polls visit every 60s |
-| After submit | Field agent (view) | Read-only: trip start, visit address, route |
+| Action | Super Admin | Sampler / Team Leader | Client | Field Agent |
+|---|---|---|---|---|
+| See call history and play recordings | ✅ all | ✅ cases in their hierarchy | ✅ own cases | ❌ |
+| Recall customer | ✅ | ❌ (API returns 403) | ❌ | ❌ |
+| Manual call (`POST /exotel/call`) | ✅ | ❌ | ❌ | ❌ |
 
-Route history stored in `fieldAgentSubmission.agentTracking.routeHistory` (max 100 points).
+Call history appears on the staff case view (with a Recall button) and on the client report page (Recall shown only to Super Admin).
 
----
+### 5.7 Configuration (`swarajya_finance_backend/.env`)
 
-## 9. File Uploads
+| Setting | Purpose |
+|---|---|
+| `TELEPHONY_PROVIDER` | `exotel` (only provider implemented) |
+| `EXOTEL_ACCOUNT_SID`, `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` | Exotel credentials. **Required** |
+| `EXOTEL_CALLER_ID` | Your ExoPhone number shown to the customer. **Required** |
+| `EXOTEL_API_SUBDOMAIN` | `api.in.exotel.com` (Mumbai, default) or `api.exotel.com` (Singapore) |
+| `EXOTEL_FLOW_APP_ID_*` | Flow (App Bazaar app) ID per call type. A call type with no ID fails with "Exotel flow App ID missing" |
+| `EXOTEL_WEBHOOK` | **Public** base URL of the backend, e.g. `https://swarajyarac.com/api`; `/exotel/webhook` is appended. Localhost, private IPs and placeholders are ignored. Calls still dial without it, but **no status or recording updates arrive** |
 
-Agents upload photos/documents during verification:
+**Local development:** to receive webhooks, expose the backend with a tunnel (for example ngrok) and put that HTTPS URL in `EXOTEL_WEBHOOK`.
 
-- Visit flow: `POST /visits/:visitId/field-upload`
-- Files stored under `uploads/physical-verifications/`
-- Served at `GET /physical-verifications/files/view/:filename`
-
----
-
-## 10. API Base Path
-
-```
-{API_PREFIX}/physical-verifications
-```
-
-Default: `/api/physical-verifications`
-
-All routes require JWT + role guard (`SUPER_ADMIN`, `CLIENT_ADMIN`, `CLIENT_USER`, `FIELD_AGENT` as applicable).
-
----
-
-## 11. Key Frontend Routes
-
-| Role | List | Work screen | Report |
-|------|------|-------------|--------|
-| Client Admin | `/client-admin/physical-verification-list` | `/client-admin/physical-form/:id` | `/client-admin/physical-report/:id` |
-| Super Admin | `/super-admin/physical-verification-list` | `/super-admin/physical-verification-view/:id` | `/super-admin/physical-verification-report/:id` |
-| Field Agent | `/field-agent/loan-case-list` | `/field-agent/physical-case-view/:visitId` | `/field-agent/physical-report/:parentId` |
-
----
-
-## 12. Verification Types
-
-`PD`, `FI`, `RCU`, `Investigation`, `Mystery Call`, `Mystery Shopping`, `Complaint`
-
-When type is `FI`, an additional **FI type** field is required on the client form.
+### 5.8 Known gaps in the calling system
+- **Unused settings:** `CALL_MAX_ATTEMPTS`, `CALL_RETRY_DELAY_MINUTES`, `CALL_RECORDINGS_ROOT`, `CALL_RECORDING_MAX_SIZE_MB` and `CALL_RECORDING_RETENTION_DAYS` are in `.env` but **not used by the code**:
+  - There is no automatic retry of busy or unanswered calls.
+  - Recordings stay on Exotel and are never copied or purged locally.
+- **Agent assigned call:** configured, but never placed automatically when an agent is assigned.
+- **Recall button for samplers:** the staff case view shows **Recall** to every staff user, but the backend allows it only for Super Admin, so samplers get an error.
+- **Re-submission call:** the initial submission call fires again when a case is re-submitted after a hold.
 
 ---
 
-## 13. Related Modules
+## 6. Notifications
 
-| Module | Relation |
-|--------|----------|
-| `field-agent-wallet` | Credits on case complete |
-| `telephony` | Exotel outbound calls after submit/complete; call history + recall |
-| `verification` (legacy) | Separate `verification_requests` aggregate — not the same as standalone physical cases |
+In-app notifications are pushed live over Socket.IO (`/notifications` namespace) and are never sent twice for the same event.
+
+| Event | Who is notified | In-app | Email | Phone call |
+|---|---|---|---|---|
+| Request submitted | Client's sampler(s) | ✅ | ✅ | 📞 Customer: Initial submission |
+| Visit assigned | Assigned field agent | ✅ | ✅ | — |
+| Visit approved / rejected | Field agent on the visit | ✅ | ✅ | — |
+| Document approved / rejected | Field agents on that address | ✅ | ✅ | — |
+| Any case change | Sampler(s), client users, assigned agents | Screens refresh live | — | — |
+| Report generated | — | Screens refresh | — | 📞 Customer: Final report |
 
 ---
 
-## 14. Quick Reference — Visit API Endpoints
+## 7. Permissions
 
-| Action | Method | Path |
-|--------|--------|------|
-| List assigned visits | GET | `/visits/assigned` |
-| Get visit | GET | `/visits/:visitId` |
-| Assign agent | POST | `/visits/:visitId/assign-agent` |
-| Start trip | POST | `/visits/:visitId/start-trip` |
-| End trip | POST | `/visits/:visitId/end-trip` |
-| Save draft | PATCH | `/visits/:visitId/field-agent-submission` |
-| Submit | POST | `/visits/:visitId/field-agent-submit` |
-| GPS ping | PATCH | `/visits/:visitId/agent-tracking` |
-| Decline | POST | `/visits/:visitId/decline` |
-| Approve | POST | `/visits/:visitId/approve` |
-| Reject | POST | `/visits/:visitId/reject` |
-| Upload file | POST | `/visits/:visitId/field-upload` |
+Permissions are set per custom role (**Roles → Modules**) and enforced in the backend; the screens hide buttons the user can't use.
 
-Full parent endpoints and implementation detail → [Backend doc](./PHYSICAL_VERIFICATION_BACKEND.md).
+| Module | Allows |
+|---|---|
+| `VERIFICATION` | View, create, edit requests |
+| `PV_ASSIGNMENT` | Assign / re-assign / auto-assign field agents |
+| `PV_DOCUMENT_REVIEW` | Approve / reject documents |
+| `PV_CASE_REVIEW` | Approve / reject visits and cases |
+| `PV_FINAL_REPORT` | Set final status, generate report |
 
-UI components and modes → [Frontend doc](./PHYSICAL_VERIFICATION_FRONTEND.md).
+Roles that had `VERIFICATION` edit rights before these modules existed received all four automatically.
+
+---
+
+## 8. Main API endpoints
+
+All paths are under `/api`.
+
+| Area | Endpoint |
+|---|---|
+| Requests | `POST /physical-verifications`, `PATCH /physical-verifications/:id`, `POST /physical-verifications/:id/submit` |
+| Lists and dashboards | `GET /physical-verifications?bucket=…`, `GET /physical-verifications/stats`, `GET /physical-verifications/team-overview` |
+| Assignment | `POST /physical-verifications/visits/:visitId/assign-agent`, `POST …/visits/:visitId/re-auto-assign` |
+| Field agent | `GET /physical-verifications/visits/assigned`, `POST …/visits/:visitId/start-trip`, `…/end-trip`, `…/field-agent-submit`, `…/decline` |
+| Attendance | `POST /field-agent-attendance/me/check-in`, `…/me/check-out`, `…/me/location-ping` |
+| Review | `POST …/visits/:visitId/approve`, `…/reject`, `PATCH /physical-verifications/:id/documents/:index/review` |
+| Final status and report | `PATCH /physical-verifications/:id/final-status`, `POST /physical-verifications/:id/complete` |
+| Routing | `GET /geo/route?fromLat&fromLng&toLat&toLng` |
+| Calls | `GET /exotel/calls/:caseId`, `POST /exotel/recall`, `POST /physical-verifications/:id/recall`, `POST /exotel/call`, `POST /exotel/webhook`, `GET /exotel/recordings/:callId/audio` |
+| Case history | `GET /physical-verifications/:id/logs` |
+
+---
+
+## 9. Audit trail
+
+Every step writes to the case history (`physical_logs`) with who did it and when, including:
+- submission and visit creation (with grouping distance),
+- auto-assign results and skips,
+- assignments and re-assignments,
+- trips and submissions,
+- approvals and rejections (with reasons),
+- document reviews,
+- final status changes (from → to),
+- report generation,
+- every call event: initiated, failed, completed, recording received, recalled.

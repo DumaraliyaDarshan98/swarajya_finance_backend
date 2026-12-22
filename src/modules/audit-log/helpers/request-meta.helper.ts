@@ -59,6 +59,8 @@ export function inferModuleFromPath(path: string | null): string {
     billing: 'BILLING',
     'super-admin-settings': 'SETTINGS',
     exotel: 'TELEPHONY',
+    plivo: 'TELEPHONY',
+    'customer-calling': 'TELEPHONY',
     geo: 'GEO',
     'audit-logs': 'AUDIT_LOG',
   };
