@@ -39,8 +39,9 @@ export class DashboardAnalyticsService {
     }
 
     const accessibleUserIds = await this.hierarchy.getAccessibleUserIds(user);
+    // Includes clients assigned directly to the viewer or their team, not only hierarchy clients.
     const accessibleClientIds =
-      await this.hierarchy.getAccessibleClientIds(user);
+      await this.hierarchy.getPhysicalAccessibleClientIds(user);
 
     const clients =
       accessibleClientIds === null
@@ -97,13 +98,16 @@ export class DashboardAnalyticsService {
       teamFieldAgents = await this.userRepo.count({
         where: { role: Role.FIELD_AGENT },
       });
-    } else if (accessibleUserIds.length) {
-      teamInternalUsers = await this.userRepo.count({
-        where: { id: In(accessibleUserIds), role: Role.INTERNAL_USER },
-      });
-      teamFieldAgents = await this.userRepo.count({
-        where: { id: In(accessibleUserIds), role: Role.FIELD_AGENT },
-      });
+    } else {
+      const teamIds = accessibleUserIds.filter((id) => id !== user.sub);
+      if (teamIds.length) {
+        teamInternalUsers = await this.userRepo.count({
+          where: { id: In(teamIds), role: Role.INTERNAL_USER },
+        });
+        teamFieldAgents = await this.userRepo.count({
+          where: { id: In(teamIds), role: Role.FIELD_AGENT },
+        });
+      }
     }
 
     return {

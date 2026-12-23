@@ -486,21 +486,15 @@ export class PhysicalVerificationService {
     return !!(d?.documentType?.trim() || d?.fileUrl?.trim() || d?.fileName?.trim());
   }
 
-  /** Throws unless every document on a document-mode case has been approved. */
-  private assertDocumentsApproved(record: PhysicalVerification): void {
+  /** Throws unless every document on a document-mode case has been verified (approved or rejected). */
+  private assertDocumentsVerified(record: PhysicalVerification): void {
     if (!modeNeedsDocuments(record.verificationMode)) return;
     const docs = (record.documentTypeVerifications ?? []).filter((d) => this.hasDocumentContent(d));
     if (!docs.length) return;
-    const rejected = docs.filter((d) => d.reviewStatus === 'REJECTED').length;
     const pending = docs.filter((d) => d.reviewStatus !== 'APPROVED' && d.reviewStatus !== 'REJECTED').length;
-    if (rejected) {
-      throw new BadRequestException(
-        `${rejected} document(s) are rejected. Ask the client to correct them or set the case to Revisit.`,
-      );
-    }
     if (pending) {
       throw new BadRequestException(
-        `${pending} document(s) still need approval before the report can be generated.`,
+        `${pending} document(s) still need to be approved or rejected before the report can be generated.`,
       );
     }
   }
@@ -652,12 +646,42 @@ export class PhysicalVerificationService {
     }
 
     const [list, total] = await qb.getManyAndCount();
+    const lastActions = await this.lastUserActions(list.map((r) => r.id));
     return {
       code: HttpStatus.OK,
       message: 'Physical verifications fetched successfully',
-      data: list,
+      data: list.map((r) => Object.assign(r, { lastAction: lastActions.get(r.id) ?? null })),
       pagination: { total, page, pagePerRecord: limit },
     };
+  }
+
+  /** Latest log entry performed by a user (not the system) for each case. */
+  private async lastUserActions(
+    ids: string[],
+  ): Promise<Map<string, { action: string; by: string | null; userId: string | null; at: Date }>> {
+    const out = new Map<string, { action: string; by: string | null; userId: string | null; at: Date }>();
+    if (!ids.length) return out;
+    const logs = await this.logRepo
+      .createQueryBuilder('l')
+      .select(['l.id', 'l.physicalVerificationId', 'l.action', 'l.performedByName', 'l.performedByUserId', 'l.createdAt'])
+      .where('l.physicalVerificationId IN (:...ids)', { ids })
+      .andWhere('l.performedByUserId IS NOT NULL')
+      .andWhere(
+        `l.created_at = (SELECT MAX(l2.created_at) FROM physical_logs l2
+          WHERE l2.physical_verification_id = l.physical_verification_id
+            AND l2.performed_by_user_id IS NOT NULL)`,
+      )
+      .getMany();
+    for (const log of logs) {
+      if (out.has(log.physicalVerificationId)) continue;
+      out.set(log.physicalVerificationId, {
+        action: log.action,
+        by: log.performedByName,
+        userId: log.performedByUserId,
+        at: log.createdAt,
+      });
+    }
+    return out;
   }
 
   private applyBucket(
@@ -1604,7 +1628,7 @@ export class PhysicalVerificationService {
     if (visits.length) {
       await this.visitService.assertAllVisitsApproved(record.id);
     }
-    this.assertDocumentsApproved(record);
+    this.assertDocumentsVerified(record);
 
     let template: Awaited<
       ReturnType<PhysicalFormTemplateService['resolve']>
@@ -1738,7 +1762,7 @@ export class PhysicalVerificationService {
         'Case must be submitted by field agent or approved before completion',
       );
     }
-    this.assertDocumentsApproved(record);
+    this.assertDocumentsVerified(record);
 
     if (dto.finalStatus) {
       await this.applyFinalStatus(record, dto.finalStatus, dto.remark, user);

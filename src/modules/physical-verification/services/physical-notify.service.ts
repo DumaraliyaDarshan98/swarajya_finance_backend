@@ -6,12 +6,32 @@ import type { NotificationIcon } from '../../notification/entities/user-notifica
 import { User } from '../../user/entities/user.entity';
 import { UserAssignedClient } from '../../user/entities/user-assigned-client.entity';
 import { Client } from '../../client/entities/client.entity';
-import { isPlatformStaff } from '../../../common/utils/platform-staff.util';
 import { PhysicalVerification } from '../entities/physical-verification.entity';
 import { PhysicalVerificationVisit } from '../entities/physical-verification-visit.entity';
+import { PhysicalVerificationType } from '../../physical-masters/entities/physical-verification-type.entity';
+import { PhysicalVerificationSubCategory } from '../../physical-masters/entities/physical-verification-sub-category.entity';
+import type { PhysicalAddressBlock, PhysicalPartyDetails } from '../interfaces/physical-verification.interface';
 import { visitPartiesLabel } from '../helpers/visit-workflow.helper';
 
 type Recipient = Pick<User, 'id' | 'email' | 'fullName'>;
+
+const MODE_LABELS: Record<string, string> = {
+  DOCUMENT: 'Document only',
+  FIELD: 'Field visit',
+  FIELD_AND_DOCUMENT: 'Field visit + documents',
+};
+
+function maskMobile(value?: string | null): string {
+  const digits = (value ?? '').replace(/\D/g, '');
+  if (digits.length < 6) return value?.trim() || '—';
+  return `${digits.slice(0, 2)}${'X'.repeat(digits.length - 5)}${digits.slice(-3)}`;
+}
+
+function formatAddress(a: PhysicalAddressBlock | undefined | null): string {
+  if (!a) return '';
+  const place = [a.city, a.state].map((s) => s?.trim()).filter(Boolean).join(', ');
+  return [place, a.pincode?.trim()].filter(Boolean).join(' - ');
+}
 
 /**
  * Physical-verification notifications. Every message is persisted (in-app), pushed over the
@@ -30,7 +50,65 @@ export class PhysicalNotifyService {
     @InjectRepository(Client) private readonly clientRepo: Repository<Client>,
     @InjectRepository(PhysicalVerificationVisit)
     private readonly visitRepo: Repository<PhysicalVerificationVisit>,
+    @InjectRepository(PhysicalVerificationType)
+    private readonly typeRepo: Repository<PhysicalVerificationType>,
+    @InjectRepository(PhysicalVerificationSubCategory)
+    private readonly subRepo: Repository<PhysicalVerificationSubCategory>,
   ) {}
+
+  /** Readable case summary for the sampler email. */
+  private async caseDetails(parent: PhysicalVerification, clientName: string): Promise<string> {
+    const pairs = parent.verificationSelections?.length
+      ? parent.verificationSelections
+      : parent.physicalVerificationType
+        ? [{ verificationTypeId: parent.physicalVerificationType, verificationSubCategoryId: parent.verificationSubCategory ?? '' }]
+        : [];
+    const typeIds = [...new Set(pairs.map((p) => p.verificationTypeId).filter(Boolean))];
+    const subIds = [...new Set(pairs.map((p) => p.verificationSubCategoryId).filter(Boolean))];
+    const [types, subs, submitter] = await Promise.all([
+      typeIds.length ? this.typeRepo.find({ where: { id: In(typeIds) } }) : Promise.resolve([]),
+      subIds.length ? this.subRepo.find({ where: { id: In(subIds) } }) : Promise.resolve([]),
+      parent.createdByUserId
+        ? this.userRepo.findOne({ where: { id: parent.createdByUserId }, select: ['id', 'fullName', 'email'] })
+        : Promise.resolve(null),
+    ]);
+    const typeName = (id: string) => types.find((t) => t.id === id)?.name ?? id;
+    const subName = (id: string) => subs.find((s) => s.id === id)?.name ?? id;
+    const verification = pairs
+      .map((p) => (p.verificationSubCategoryId ? `${typeName(p.verificationTypeId)} / ${subName(p.verificationSubCategoryId)}` : typeName(p.verificationTypeId)))
+      .join(', ');
+
+    const partyLines = (label: string, party: PhysicalPartyDetails | null | undefined): string[] => {
+      if (!party) return [];
+      const lines = [`${label}: ${party.customerName?.trim() || '—'}`, `${label} mobile: ${maskMobile(party.primaryMobile || party.mobile)}`];
+      const addresses = party.addresses?.length
+        ? party.addresses.map((a) => ({ kind: a.addressType, text: formatAddress(a) }))
+        : [
+            ...(party.hasResidentialAddress ? [{ kind: 'RESIDENTIAL', text: formatAddress(party.residential) }] : []),
+            ...(party.hasOfficeAddress ? [{ kind: 'OFFICE', text: formatAddress(party.office) }] : []),
+          ];
+      for (const a of addresses) {
+        if (a.text) lines.push(`${label} ${a.kind === 'OFFICE' ? 'office' : 'residence'}: ${a.text}`);
+      }
+      return lines;
+    };
+
+    const submitted = parent.submittedAt ?? new Date();
+    return [
+      `Client: ${clientName}`,
+      `Request number: ${this.requestNo(parent)}`,
+      parent.product ? `Product: ${parent.product}` : '',
+      verification ? `Verification: ${verification}` : '',
+      `Mode: ${MODE_LABELS[parent.verificationMode] ?? parent.verificationMode}`,
+      `Priority: ${parent.priority ? parent.priority.charAt(0) + parent.priority.slice(1).toLowerCase() : 'Medium'}`,
+      ...partyLines('Applicant', parent.applicant),
+      ...(parent.hasCoApplicant ? partyLines('Co-applicant', parent.coApplicant) : []),
+      submitter ? `Submitted by: ${submitter.fullName || submitter.email}` : '',
+      `Submitted on: ${submitted.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
 
   private requestNo(parent: PhysicalVerification): string {
     return parent.agreementNumber?.trim() || parent.id.slice(0, 8).toUpperCase();
@@ -41,7 +119,10 @@ export class PhysicalNotifyService {
     return client?.bankVendorName?.trim() || client?.companyName?.trim() || 'Client';
   }
 
-  /** Samplers responsible for a client: users assigned to it, else the client's sampler email. */
+  /**
+   * Users responsible for a client: every active user the client is assigned to (any role),
+   * else the client's sampler email.
+   */
   async samplersForClient(clientId: string): Promise<{ users: Recipient[]; fallbackEmail: string | null }> {
     const rows = await this.assignedClientRepo.find({ where: { clientId }, select: ['userId'] });
     const ids = [...new Set(rows.map((r) => r.userId))];
@@ -51,8 +132,10 @@ export class PhysicalNotifyService {
           select: ['id', 'email', 'fullName', 'role'],
         })
       : [];
-    const staff = users.filter((u) => isPlatformStaff(u.role));
-    if (staff.length) return { users: staff, fallbackEmail: null };
+    if (ids.length && users.length < ids.length) {
+      this.logger.warn(`Client ${clientId}: ${ids.length - users.length} assigned user(s) are inactive or deleted and will not be notified`);
+    }
+    if (users.length) return { users, fallbackEmail: null };
 
     const client = await this.clientRepo.findOne({ where: { id: clientId } });
     const email = client?.samplerEmail?.trim() || null;
@@ -61,7 +144,7 @@ export class PhysicalNotifyService {
       where: { email, isActive: true },
       select: ['id', 'email', 'fullName', 'role'],
     });
-    if (byEmail && isPlatformStaff(byEmail.role)) {
+    if (byEmail) {
       return { users: [byEmail], fallbackEmail: null };
     }
     return { users: [], fallbackEmail: email };
@@ -69,7 +152,16 @@ export class PhysicalNotifyService {
 
   private async send(
     to: Recipient | { email: string },
-    msg: { title: string; body: string; icon: NotificationIcon; ctaUrl: string; ctaLabel: string; dedupeKey: string },
+    msg: {
+      title: string;
+      body: string;
+      icon: NotificationIcon;
+      ctaUrl: string;
+      ctaLabel: string;
+      dedupeKey: string;
+      details?: string;
+      alwaysEmail?: boolean;
+    },
   ): Promise<void> {
     const userId = 'id' in to ? to.id : undefined;
     try {
@@ -80,6 +172,8 @@ export class PhysicalNotifyService {
         subject: msg.title,
         title: msg.title,
         messageText: msg.body,
+        details: msg.details,
+        alwaysEmail: msg.alwaysEmail,
         icon: msg.icon,
         ctaUrl: msg.ctaUrl,
         ctaLabel: msg.ctaLabel,
@@ -97,6 +191,12 @@ export class PhysicalNotifyService {
     ]);
     const reqNo = this.requestNo(parent);
     const stamp = (parent.submittedAt ?? new Date()).getTime();
+    let details: string | undefined;
+    try {
+      details = await this.caseDetails(parent, clientName);
+    } catch (err) {
+      this.logger.warn(`Request ${reqNo}: could not build case details for email: ${String(err)}`);
+    }
     const msg = {
       title: `New verification request ${reqNo}`,
       body: `${clientName} submitted request ${reqNo}${parent.customerName ? ` (${parent.customerName})` : ''} for your review.`,
@@ -104,11 +204,22 @@ export class PhysicalNotifyService {
       ctaUrl: `/super-admin/physical-verification-view/${parent.id}`,
       ctaLabel: 'Review request',
       dedupeKey: `pv-submitted:${parent.id}:${stamp}`,
+      details,
+      alwaysEmail: true,
     };
+    if (users.length) {
+      this.logger.log(
+        `Request ${reqNo} (${clientName}): notifying sampler(s) ${users.map((u) => u.email || u.fullName || u.id).join(', ')}`,
+      );
+    } else if (fallbackEmail) {
+      this.logger.log(`Request ${reqNo} (${clientName}): no assigned sampler user; emailing client sampler email ${fallbackEmail}`);
+    }
     for (const u of users) await this.send(u, msg);
     if (!users.length && fallbackEmail) await this.send({ email: fallbackEmail }, msg);
     if (!users.length && !fallbackEmail) {
-      this.logger.warn(`Request ${reqNo}: client ${parent.clientId} has no assigned sampler to notify`);
+      this.logger.warn(
+        `Request ${reqNo} (${clientName}): no sampler to notify. Assign this client to an active internal user (User Management → Internal Users → assigned clients) or set the client's sampler email.`,
+      );
     }
     this.notifications.emitEvent(users.map((u) => u.id), 'pv:case-updated', { id: parent.id, status: parent.status });
     return users.length + (fallbackEmail ? 1 : 0);

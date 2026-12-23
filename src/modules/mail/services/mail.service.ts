@@ -468,7 +468,9 @@ export class MailService implements OnModuleInit {
         name: params.name || '',
         message: params.message,
         details: params.details || '',
-        ctaUrl: params.ctaUrl || '',
+        ctaUrl: params.ctaUrl?.startsWith('/')
+          ? `${this.normalizeFrontendUrl()}${params.ctaUrl}`
+          : params.ctaUrl || '',
         ctaLabel: params.ctaLabel || 'Open portal',
         preheader: params.message.slice(0, 120),
       },

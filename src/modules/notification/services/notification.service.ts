@@ -27,6 +27,8 @@ export interface NotificationPayload {
   icon?: NotificationIcon;
   /** When set, the same key for the same user is delivered (in-app and email) only once. */
   dedupeKey?: string;
+  /** Workflow emails that must reach the recipient even when general email notifications are off. */
+  alwaysEmail?: boolean;
 }
 
 @Injectable()
@@ -58,13 +60,25 @@ export class NotificationService {
         ctaUrl: payload.ctaUrl || payload.data?.ctaUrl || null,
         dedupeKey: payload.dedupeKey ?? null,
       });
-      if (payload.dedupeKey && !created.isNew) return;
+      if (payload.dedupeKey && !created.isNew) {
+        this.logger.log(`Notification "${payload.subject}" already delivered to user ${payload.userId}; skipped`);
+        return;
+      }
     }
 
     const settings =
       await this.superAdminSettingsService.getEffectiveSettings();
 
-    if (settings.data?.sendEmailNotifications && payload.toEmail) {
+    const emailEnabled = !!settings.data?.sendEmailNotifications || !!payload.alwaysEmail;
+    if (payload.toEmail && !emailEnabled) {
+      this.logger.log(
+        `Email "${payload.subject}" to ${payload.toEmail} skipped: "Send email notifications" is off in Super Admin settings`,
+      );
+    } else if (!payload.toEmail && payload.alwaysEmail) {
+      this.logger.warn(`Email "${payload.subject}" not sent: recipient has no email address`);
+    }
+
+    if (emailEnabled && payload.toEmail) {
       const template = payload.template ?? 'generic-notification';
       const message =
         payload.messageText ||
