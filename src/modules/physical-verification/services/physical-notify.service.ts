@@ -280,12 +280,13 @@ export class PhysicalNotifyService {
   ): Promise<void> {
     const visits = await this.visitRepo.find({ where: { physicalVerificationId: parent.id } });
     const key = doc.addressKey?.trim();
-    const agentIds = new Set(
-      visits
-        .filter((v) => !!v.assignedFieldAgentUserId)
-        .filter((v) => !key || (v.addressSnapshot?.addressKeys ?? []).includes(key))
-        .map((v) => v.assignedFieldAgentUserId as string),
-    );
+    const visitByAgent = new Map<string, string>();
+    for (const v of visits) {
+      if (!v.assignedFieldAgentUserId) continue;
+      if (key && !(v.addressSnapshot?.addressKeys ?? []).includes(key)) continue;
+      if (!visitByAgent.has(v.assignedFieldAgentUserId)) visitByAgent.set(v.assignedFieldAgentUserId, v.id);
+    }
+    const agentIds = new Set(visitByAgent.keys());
     if (!agentIds.size) return;
     const agents = await this.userRepo.find({
       where: { id: In([...agentIds]) },
@@ -298,8 +299,8 @@ export class PhysicalNotifyService {
         title: `${label} ${decision === 'APPROVED' ? 'approved' : 'rejected'}: ${reqNo}`,
         body: `${label} on request ${reqNo} was ${decision === 'APPROVED' ? 'approved' : 'rejected'}.${note ? ` Remark: ${note}` : ''}`,
         icon: decision === 'APPROVED' ? 'success' : 'warning',
-        ctaUrl: '/field-agent/loan-case-list',
-        ctaLabel: 'Open cases',
+        ctaUrl: `/field-agent/physical-case-view/${visitByAgent.get(agent.id)}`,
+        ctaLabel: 'Open case',
         dedupeKey: `pv-doc-${decision.toLowerCase()}:${parent.id}:${label}:${reviewedAtIso}`,
       });
     }

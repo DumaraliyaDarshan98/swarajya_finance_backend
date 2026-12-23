@@ -22,9 +22,15 @@ export class NotificationsController {
   list(
     @Req() req: { user: AuthedUser },
     @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
   ) {
     const n = limit ? Number(limit) : 50;
-    return this.service.listForUser(req.user.sub, Number.isFinite(n) ? n : 50);
+    const o = offset ? Number(offset) : 0;
+    return this.service.listForUser(
+      req.user.sub,
+      Number.isFinite(n) ? n : 50,
+      Number.isFinite(o) ? o : 0,
+    );
   }
 
   @Get('unread-count')

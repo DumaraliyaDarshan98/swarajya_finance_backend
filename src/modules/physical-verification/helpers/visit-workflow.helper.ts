@@ -82,7 +82,11 @@ function buildExactVisits(record: PhysicalVerification): VisitSpec[] {
     const list = partyAddresses(party, role).filter((a) => addressHasContent(a));
     for (const addr of list) {
       const dedupe = addressDedupeKey(addr);
-      const { key, addressType, latitude: _lat, longitude: _lng, ...block } = addr;
+      const { key, addressType, latitude: rawLat, longitude: rawLng, ...block } = addr;
+      const pinLat = Number(rawLat);
+      const pinLng = Number(rawLng);
+      const hasPin =
+        rawLat != null && rawLng != null && Number.isFinite(pinLat) && Number.isFinite(pinLng);
       let spec = byKey.get(dedupe);
       if (!spec) {
         spec = {
@@ -101,6 +105,12 @@ function buildExactVisits(record: PhysicalVerification): VisitSpec[] {
       } else {
         spec.addressSnapshot.groupedBy = 'EXACT';
       }
+      // Map pin from the form is the most precise visit location (used for agent distance).
+      if (hasPin && spec.addressSnapshot.latitude == null) {
+        spec.addressSnapshot.latitude = pinLat;
+        spec.addressSnapshot.longitude = pinLng;
+        spec.addressSnapshot.geoSource = 'PINNED';
+      }
       const snap = spec.addressSnapshot;
       snap.addressKeys!.push(key);
       snap.parties!.push({
@@ -109,6 +119,7 @@ function buildExactVisits(record: PhysicalVerification): VisitSpec[] {
         addressKey: key,
         label: `${roleLabel(role)} · ${addressTypeLabel(addressType)} ${addressOrdinal(list, key)}`,
         address: { ...block },
+        ...(hasPin ? { latitude: pinLat, longitude: pinLng } : {}),
       });
       for (const r of remarks) {
         if (r?.addressKey === key && (r.title?.trim() || r.remark?.trim())) {

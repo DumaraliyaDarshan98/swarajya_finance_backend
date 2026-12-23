@@ -164,17 +164,37 @@ export class PhysicalVerificationAutoAssignService {
   }
 
   /**
-   * Eligible pick: inside radius when geo known; else pincode/city match;
-   * never silently pick a far agent.
+   * Eligible pick (never silently pick a far agent):
+   * - agent live GPS known (checked in today) → must be within AUTO_ASSIGN_MAX_RADIUS_KM;
+   * - live GPS unknown → agent must work in the visit pincode or city;
+   * - visit has no location and no pincode/city → only checked-in agents.
    */
   private isEligible(
     c: AssignmentCandidate,
     opts: { hasVisitGeo: boolean; hasVisitArea: boolean },
   ): boolean {
-    if (opts.hasVisitGeo) return c.withinRadius;
+    if (opts.hasVisitGeo && c.distanceKm != null) return c.withinRadius;
     if (opts.hasVisitArea) return c.pincodeMatch || c.cityMatch;
-    // No geo and no area on visit → only checked-in agents (still soft; prefer manual if none)
     return c.attendanceCheckedIn;
+  }
+
+  private noEligibleReason(
+    candidates: AssignmentCandidate[],
+    opts: { hasVisitGeo: boolean; hasVisitArea: boolean; poolReason: string | null },
+  ): string {
+    if (opts.poolReason) return `${opts.poolReason} — needs manual assign`;
+    const far = candidates.filter((c) => c.distanceKm != null && !c.withinRadius).length;
+    const parts: string[] = [];
+    if (opts.hasVisitArea) parts.push('no agent in the visit pincode/city');
+    if (opts.hasVisitGeo) {
+      parts.push(
+        far
+          ? `${far} checked-in agent(s) are farther than ${AUTO_ASSIGN_MAX_RADIUS_KM} km`
+          : `no checked-in agent within ${AUTO_ASSIGN_MAX_RADIUS_KM} km`,
+      );
+    }
+    if (!opts.hasVisitArea && !opts.hasVisitGeo) parts.push('no checked-in agent');
+    return `${parts.join('; ')} (${candidates.length} active agent(s) checked) — needs manual assign`;
   }
 
   /**
@@ -207,20 +227,35 @@ export class PhysicalVerificationAutoAssignService {
     candidates: AssignmentCandidate[];
     hasVisitGeo: boolean;
     hasVisitArea: boolean;
+    /** Why the agent pool is empty before any location check (null when agents exist). */
+    poolReason: string | null;
   }> {
     const exclude = new Set(options?.excludeUserIds ?? []);
     const hierarchyAgentIds = await this.agentIdsForClientHierarchy(parent.clientId);
     const assistants = await this.assistantRepo.find({
       where: { status: 'Active' as any },
     });
-    const userIds = assistants
+    const activeAssistantIds = assistants
       .map((a) => a.userId)
-      .filter((id): id is string => !!id && !exclude.has(id))
-      .filter((id) => !hierarchyAgentIds || hierarchyAgentIds.has(id));
+      .filter((id): id is string => !!id);
+    const inHierarchy = activeAssistantIds.filter(
+      (id) => !hierarchyAgentIds || hierarchyAgentIds.has(id),
+    );
+    const userIds = inHierarchy.filter((id) => !exclude.has(id));
 
-    if (!userIds.length) {
-      return { candidates: [], hasVisitGeo: false, hasVisitArea: false };
+    const emptyPool = (poolReason: string) => ({
+      candidates: [] as AssignmentCandidate[],
+      hasVisitGeo: false,
+      hasVisitArea: false,
+      poolReason,
+    });
+    if (!activeAssistantIds.length) return emptyPool('No active field agent exists');
+    if (!inHierarchy.length) {
+      return emptyPool(
+        "No active field agent reports to the samplers/users assigned to this client",
+      );
     }
+    if (!userIds.length) return emptyPool('All eligible agents already declined this visit');
 
     const agents = await this.userRepo.find({
       where: { id: In(userIds), role: Role.FIELD_AGENT, isActive: true },
@@ -228,7 +263,7 @@ export class PhysicalVerificationAutoAssignService {
     const agentById = new Map(agents.map((u) => [u.id, u]));
     const activeUserIds = agents.map((u) => u.id);
     if (!activeUserIds.length) {
-      return { candidates: [], hasVisitGeo: false, hasVisitArea: false };
+      return emptyPool('No active field agent login (user inactive or not a field agent)');
     }
 
     const assistantIds = assistants
@@ -350,6 +385,7 @@ export class PhysicalVerificationAutoAssignService {
       candidates: this.sortCandidates(candidates),
       hasVisitGeo,
       hasVisitArea,
+      poolReason: null,
     };
   }
 
@@ -371,6 +407,7 @@ export class PhysicalVerificationAutoAssignService {
     else if (c.cityMatch) parts.push('city');
     if (c.attendanceCheckedIn) parts.push('checked-in');
     if (c.distanceKm != null) parts.push(`${c.distanceKm}km`);
+    else if (c.pincodeMatch || c.cityMatch) parts.push('no live GPS');
     if (c.clientMatch) parts.push('client');
     parts.push(`load=${c.openVisitCount}`);
     return parts.join(' · ');
@@ -415,7 +452,7 @@ export class PhysicalVerificationAutoAssignService {
       ]),
     ];
 
-    const { candidates, hasVisitGeo, hasVisitArea } =
+    const { candidates, hasVisitGeo, hasVisitArea, poolReason } =
       await this.listCandidatesForVisit(visit, parent, { excludeUserIds });
 
     const eligible = candidates.filter((c) =>
@@ -423,11 +460,7 @@ export class PhysicalVerificationAutoAssignService {
     );
 
     if (!eligible.length) {
-      const reason = hasVisitGeo
-        ? `No agent within ${AUTO_ASSIGN_MAX_RADIUS_KM} km — needs manual assign`
-        : hasVisitArea
-          ? 'No agent matching visit pincode/city — needs manual assign'
-          : 'No eligible checked-in agent — needs manual assign';
+      const reason = this.noEligibleReason(candidates, { hasVisitGeo, hasVisitArea, poolReason });
       await this.saveMeta(visit, { ...meta, lastSkipReason: reason });
       return {
         assigned: [],

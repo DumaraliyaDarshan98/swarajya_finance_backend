@@ -39,6 +39,7 @@
     "reset:portal-rcu-flags": "ts-node -r tsconfig-paths/register scripts/reset-portal-rcu-flags.ts",
     "enable:rcu-ocr": "ts-node -r tsconfig-paths/register scripts/enable-rcu-ocr-flags.ts",
     "migrate:customer-calling": "ts-node -r tsconfig-paths/register scripts/run-add-customer-calling.ts",
+    "migrate:mis-activity": "ts-node -r tsconfig-paths/register scripts/migrate-mis-activity.ts",
     "migration:run": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:run -d src/database/databaseConfig.ts",
     "migration:revert": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:revert -d src/database/databaseConfig.ts",
     "migration:generate": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:generate -d src/database/databaseConfig.ts",

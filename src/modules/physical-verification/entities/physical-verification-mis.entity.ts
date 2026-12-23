@@ -7,7 +7,36 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
-export type PhysicalMisStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED';
+/**
+ * PENDING             – waiting for the client to approve or reject
+ * ACCEPTED            – approved by the client (billable)
+ * REJECTED            – rejected by the client; platform must resend or confirm the rejection
+ * REJECTION_CONFIRMED – platform agreed with the client's rejection (final, not billable)
+ */
+export type PhysicalMisStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'REJECTION_CONFIRMED';
+
+export type PhysicalMisActivityAction =
+  | 'CREATED'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'EDITED'
+  | 'RESENT'
+  | 'REJECTION_CONFIRMED'
+  | 'COMMENT';
+
+export type PhysicalMisActivity = {
+  id: string;
+  action: PhysicalMisActivityAction;
+  side: 'CLIENT' | 'PLATFORM' | 'SYSTEM';
+  byUserId: string | null;
+  byName: string | null;
+  message: string | null;
+  /** Amount changes for EDITED entries. */
+  changes?: { line: string; field: 'unitRate' | 'amount'; from: number; to: number }[];
+  statusBefore?: PhysicalMisStatus;
+  statusAfter?: PhysicalMisStatus;
+  at: string;
+};
 
 export type PhysicalMisBillingLine = {
   verificationTypeId: string;
@@ -39,6 +68,10 @@ export class PhysicalVerificationMis {
 
   @Column({ name: 'reject_reason', type: 'text', nullable: true })
   rejectReason: string | null;
+
+  /** Comments and workflow history (client and platform side), oldest first. */
+  @Column({ type: 'json', nullable: true })
+  activity: PhysicalMisActivity[] | null;
 
   @Column({ name: 'decided_by_user_id', type: 'varchar', length: 36, nullable: true })
   decidedByUserId: string | null;

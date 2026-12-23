@@ -199,16 +199,21 @@ export class NotificationService {
   async listForUser(
     userId: string,
     limit = 50,
+    offset = 0,
   ): Promise<APIResponseInterface<UserNotification[]>> {
-    const rows = await this.repo.find({
+    const take = Math.min(100, Math.max(1, limit));
+    const skip = Math.max(0, offset);
+    const [rows, total] = await this.repo.findAndCount({
       where: { userId },
-      order: { createdAt: 'DESC' },
-      take: Math.min(100, Math.max(1, limit)),
+      order: { createdAt: 'DESC', id: 'DESC' },
+      take,
+      skip,
     });
     return {
       code: HttpStatus.OK,
       message: 'Notifications fetched',
       data: rows,
+      pagination: { total, page: Math.floor(skip / take) + 1, pagePerRecord: take },
     };
   }
 
