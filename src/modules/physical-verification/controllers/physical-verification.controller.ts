@@ -19,6 +19,7 @@ import { PhysicalVerificationService } from '../services/physical-verification.s
 import { PhysicalVerificationVisitService } from '../services/physical-verification-visit.service';
 import { TelephonyService } from '../../telephony/telephony.service';
 import {
+  CheckPhysicalDuplicateDto,
   CompletePhysicalVerificationDto,
   ReviewPhysicalDocumentDto,
   SetPhysicalFinalStatusDto,
@@ -288,6 +289,13 @@ export class PhysicalVerificationController {
   @RequirePermissions('VERIFICATION', 'ADD')
   create(@Body() dto: UpsertPhysicalVerificationDto, @Request() req: AuthedReq) {
     return this.service.create(dto, req.user);
+  }
+
+  @Post('duplicate-check')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  @RequirePermissions('VERIFICATION', 'ADD', 'EDIT')
+  duplicateCheck(@Body() dto: CheckPhysicalDuplicateDto, @Request() req: AuthedReq) {
+    return this.service.findDuplicates(dto, req.user);
   }
 
   @Get(':id/logs')

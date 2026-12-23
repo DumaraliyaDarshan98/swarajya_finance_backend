@@ -21,6 +21,7 @@ import {
 } from '../entities/physical-verification.entity';
 import { PhysicalLog, PhysicalLogAction } from '../entities/physical-log.entity';
 import {
+  CheckPhysicalDuplicateDto,
   CompletePhysicalVerificationDto,
   ReviewPhysicalDocumentDto,
   SetPhysicalFinalStatusDto,
@@ -56,7 +57,14 @@ import { OcrService } from '../../verification/services/ocr.service';
 import { PhysicalVerificationAutoAssignService } from './physical-verification-auto-assign.service';
 import { PhysicalVerificationMisService } from './physical-verification-mis.service';
 import { mapOcrToPhysicalForm } from '../helpers/map-ocr-to-physical-form.helper';
-import { partyAddresses, syncLegacyAddressFields } from '../helpers/party-addresses.helper';
+import {
+  addressDedupeKey,
+  addressHasContent,
+  buildAddressLabelMap,
+  partyAddresses,
+  roleLabel,
+  syncLegacyAddressFields,
+} from '../helpers/party-addresses.helper';
 import { isAutoAssignEligible } from '../helpers/visit-workflow.helper';
 import type { PhysicalPartyRole } from '../interfaces/physical-verification.interface';
 import {
@@ -69,6 +77,67 @@ import { PhysicalNotifyService } from './physical-notify.service';
 import { PermissionsService } from '../../../common/services/permissions.service';
 
 type AuthedUser = { role: Role; clientId?: string; sub?: string };
+
+export type PhysicalDuplicateCase = {
+  id: string;
+  requestNumber: string | null;
+  customerName: string | null;
+  mobile: string | null;
+  product: string | null;
+  verificationMode: PhysicalVerificationMode;
+  status: PhysicalVerificationStatus;
+  finalStatus: string | null;
+  clientName: string | null;
+  createdAt: Date;
+  submittedAt: Date | null;
+  reportGeneratedAt: Date | null;
+  sameAddress: boolean;
+  matchReasons: { kind: 'ADDRESS' | 'MOBILE' | 'EMAIL'; text: string }[];
+  matchedAddresses: { label: string; customerName: string; address: string }[];
+};
+
+const normalizeCustomerName = (v?: string | null): string =>
+  (v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Last 10 digits, so `+91 98765 43210` and `9876543210` compare equal. */
+const normalizeMobile = (v?: string | null): string => (v ?? '').replace(/\D/g, '').slice(-10);
+
+const normalizeEmail = (v?: string | null): string => (v ?? '').trim().toLowerCase();
+
+/** Primary + secondary mobiles (10 digits) and emails (lowercase) of a party. */
+const partyContacts = (party: Partial<PhysicalPartyDetails> | null | undefined) => ({
+  mobiles: new Set(
+    [party?.primaryMobile, party?.mobile, party?.secondaryMobile, party?.alternateNumber]
+      .map(normalizeMobile)
+      .filter((m) => m.length === 10),
+  ),
+  emails: new Set(
+    [party?.email, party?.secondaryEmail].map(normalizeEmail).filter((e) => e.includes('@')),
+  ),
+});
+
+const formatAddressText = (a: {
+  businessName?: string;
+  flatPlotNo?: string;
+  buildingName?: string;
+  address?: string;
+  landmark?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
+}): string =>
+  [
+    a.businessName,
+    a.flatPlotNo || (!a.buildingName ? a.address : ''),
+    a.buildingName,
+    a.landmark,
+    a.city,
+    a.state,
+    a.pincode,
+  ]
+    .map((p) => p?.trim())
+    .filter(Boolean)
+    .join(', ');
 
 export const PHYSICAL_UPLOAD_DIR = join(process.cwd(), 'uploads', 'physical-verifications');
 const ALLOWED_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
@@ -887,6 +956,171 @@ export class PhysicalVerificationService {
       code: HttpStatus.CREATED,
       message: 'Physical verification created successfully',
       data: saved,
+    };
+  }
+
+  /**
+   * Similar cases of the same client: any applicant / co-applicant mobile or email in common,
+   * or the same customer (name, mobile or email) at an address that would be visited as the
+   * same place (same `addressDedupeKey`).
+   */
+  async findDuplicates(
+    dto: CheckPhysicalDuplicateDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalDuplicateCase[]>> {
+    const empty = { code: HttpStatus.OK, message: 'No duplicate cases found', data: [] };
+    if (user.role === Role.FIELD_AGENT) {
+      throw new ForbiddenException('Field agents cannot create physical verifications');
+    }
+
+    let clientId = isPlatformStaff(user.role) ? dto.clientId?.trim() || user.clientId : user.clientId;
+    if (!clientId && dto.excludeId) {
+      clientId = (await this.repo.findOne({ where: { id: dto.excludeId }, select: ['id', 'clientId'] }))
+        ?.clientId;
+    }
+    if (!clientId) return empty;
+
+    const parties: { role: PhysicalPartyRole; party: PhysicalPartyDetails }[] = [
+      { role: 'APPLICANT', party: this.mergeParty(null, dto.applicant as any, 'APPLICANT') },
+    ];
+    if (dto.hasCoApplicant && dto.coApplicant) {
+      parties.push({
+        role: 'CO_APPLICANT',
+        party: this.mergeParty(null, dto.coApplicant as any, 'CO_APPLICANT'),
+      });
+    }
+
+    const incoming = parties.map(({ role, party }) => ({
+      name: normalizeCustomerName(party.customerName),
+      ...partyContacts(party),
+      keys: new Set(partyAddresses(party, role).filter(addressHasContent).map(addressDedupeKey)),
+    }));
+    const names = [...new Set(incoming.filter((p) => p.keys.size).map((p) => p.name).filter(Boolean))];
+    const mobiles = [...new Set(incoming.flatMap((p) => [...p.mobiles]))];
+    const emails = [...new Set(incoming.flatMap((p) => [...p.emails]))];
+    if (!names.length && !mobiles.length && !emails.length) return empty;
+
+    const qb = this.repo
+      .createQueryBuilder('pv')
+      .leftJoinAndSelect('pv.client', 'client')
+      .where('pv.client_id = :dupClientId', { dupClientId: clientId })
+      .andWhere(`pv.status NOT IN ('CANCEL', 'FAILED')`)
+      .orderBy('pv.createdAt', 'DESC')
+      .take(100);
+    const json = (col: string, field: string) => `JSON_UNQUOTE(JSON_EXTRACT(pv.${col}, '$.${field}'))`;
+    const identity: string[] = [];
+    if (names.length) identity.push('LOWER(TRIM(pv.customer_name)) IN (:...dupNames)');
+    for (const col of ['applicant', 'co_applicant']) {
+      if (mobiles.length) {
+        for (const f of ['primaryMobile', 'secondaryMobile']) {
+          identity.push(`RIGHT(${json(col, f)}, 10) IN (:...dupMobiles)`);
+        }
+      }
+      if (emails.length) {
+        for (const f of ['email', 'secondaryEmail']) {
+          identity.push(`LOWER(TRIM(${json(col, f)})) IN (:...dupEmails)`);
+        }
+      }
+    }
+    if (mobiles.length) identity.push('RIGHT(pv.mobile, 10) IN (:...dupMobiles)');
+    qb.andWhere(`(${identity.join(' OR ')})`, {
+      dupNames: names,
+      dupMobiles: mobiles,
+      dupEmails: emails,
+    });
+    if (dto.excludeId) qb.andWhere('pv.id <> :dupExcludeId', { dupExcludeId: dto.excludeId });
+
+    if (isPlatformStaff(user.role)) {
+      const allowed = await this.hierarchy.applyPhysicalHierarchyFilter(qb as any, 'pv', user, clientId);
+      if (!allowed) return empty;
+      await this.applyDraftVisibility(qb, user);
+    } else if (clientId !== user.clientId) {
+      return empty;
+    }
+
+    const candidates = await qb.getMany();
+    const matches: PhysicalDuplicateCase[] = [];
+    for (const record of candidates) {
+      const labels = buildAddressLabelMap(record);
+      const existingParties: { role: PhysicalPartyRole; party: PhysicalPartyDetails | null }[] = [
+        { role: 'APPLICANT', party: record.applicant },
+      ];
+      if (record.hasCoApplicant) existingParties.push({ role: 'CO_APPLICANT', party: record.coApplicant });
+
+      const matchedAddresses: PhysicalDuplicateCase['matchedAddresses'] = [];
+      const matchReasons: PhysicalDuplicateCase['matchReasons'] = [];
+      const seen = new Set<string>();
+      const seenContacts = new Set<string>();
+      for (const { role, party } of existingParties) {
+        if (!party) continue;
+        const name = normalizeCustomerName(party.customerName);
+        const contacts = partyContacts(party);
+        const who = `${roleLabel(role)}${party.customerName?.trim() ? ` (${party.customerName.trim()})` : ''}`;
+        for (const p of incoming) {
+          for (const m of p.mobiles) {
+            if (contacts.mobiles.has(m) && !seenContacts.has(`M:${m}`)) {
+              seenContacts.add(`M:${m}`);
+              matchReasons.push({ kind: 'MOBILE', text: `Mobile ${m} · ${who}` });
+            }
+          }
+          for (const e of p.emails) {
+            if (contacts.emails.has(e) && !seenContacts.has(`E:${e}`)) {
+              seenContacts.add(`E:${e}`);
+              matchReasons.push({ kind: 'EMAIL', text: `Email ${e} · ${who}` });
+            }
+          }
+        }
+        const sameCustomer = incoming.filter(
+          (p) =>
+            (name && p.name === name) ||
+            [...p.mobiles].some((m) => contacts.mobiles.has(m)) ||
+            [...p.emails].some((e) => contacts.emails.has(e)),
+        );
+        if (!sameCustomer.length) continue;
+        for (const address of partyAddresses(party, role)) {
+          const key = addressDedupeKey(address);
+          if (seen.has(key) || !sameCustomer.some((p) => p.keys.has(key))) continue;
+          seen.add(key);
+          matchedAddresses.push({
+            label: labels.get(address.key) ?? roleLabel(role),
+            customerName: party.customerName?.trim() || '',
+            address: formatAddressText(address),
+          });
+        }
+      }
+      if (matchedAddresses.length) {
+        matchReasons.unshift({ kind: 'ADDRESS', text: 'Same customer at the same address' });
+      }
+      if (!matchReasons.length) continue;
+
+      matches.push({
+        id: record.id,
+        requestNumber: record.agreementNumber,
+        customerName: record.customerName,
+        mobile: record.mobile,
+        product: record.product,
+        verificationMode: record.verificationMode,
+        status: record.status,
+        finalStatus: record.finalStatus,
+        clientName:
+          record.client?.bankVendorName?.trim() || record.client?.companyName?.trim() || null,
+        createdAt: record.createdAt,
+        submittedAt: record.submittedAt,
+        reportGeneratedAt: record.reportGeneratedAt,
+        sameAddress: matchedAddresses.length > 0,
+        matchReasons,
+        matchedAddresses,
+      });
+    }
+
+    // Same address first; newest first within each group (candidates are already newest first).
+    const sorted = [...matches.filter((m) => m.sameAddress), ...matches.filter((m) => !m.sameAddress)].slice(0, 15);
+    return {
+      code: HttpStatus.OK,
+      message: sorted.length
+        ? `${sorted.length} similar case(s) found for this customer`
+        : 'No duplicate cases found',
+      data: sorted,
     };
   }
 

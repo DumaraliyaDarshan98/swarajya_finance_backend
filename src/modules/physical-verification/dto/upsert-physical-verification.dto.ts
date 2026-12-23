@@ -165,6 +165,13 @@ export class UpsertPhysicalVerificationDto {
   clientId?: string;
 }
 
+export class CheckPhysicalDuplicateDto extends UpsertPhysicalVerificationDto {
+  /** Case being edited; it is never reported as its own duplicate. */
+  @IsOptional()
+  @IsUUID('all')
+  excludeId?: string;
+}
+
 export class SubmitPhysicalVerificationDto {
   @IsOptional()
   @IsIn(['IN_PROGRESS'])
