@@ -213,6 +213,23 @@ export class InvoiceService {
     };
   }
 
+  /** Customer / reference of an MIS: from its physical case, or the manually entered details. */
+  private async misCaseInfo(
+    mis: PhysicalVerificationMis,
+  ): Promise<{ customerName: string | null; requestNumber: string | null }> {
+    if (!mis.physicalVerificationId) {
+      return {
+        customerName: mis.manualCase?.customerName || null,
+        requestNumber: mis.manualCase?.requestNumber || null,
+      };
+    }
+    const phys = await this.physicalRepo.findOne({ where: { id: mis.physicalVerificationId } });
+    return {
+      customerName: phys?.customerName || null,
+      requestNumber: phys?.agreementNumber || null,
+    };
+  }
+
   async previewUnbilledMis(
     clientId: string,
     year: number,
@@ -238,14 +255,12 @@ export class InvoiceService {
         0,
       );
       total += amount;
-      const phys = await this.physicalRepo.findOne({
-        where: { id: mis.physicalVerificationId },
-      });
+      const info = await this.misCaseInfo(mis);
       items.push({
         misId: mis.id,
         physicalVerificationId: mis.physicalVerificationId,
-        customerName: (phys as any)?.customerName || null,
-        requestNumber: (phys as any)?.requestNumber || null,
+        customerName: info.customerName,
+        requestNumber: info.requestNumber,
         decidedAt: mis.decidedAt,
         amount,
         billingPreview: mis.billingPreview,
@@ -313,15 +328,13 @@ export class InvoiceService {
     let subtotal = 0;
     let sort = 1;
     for (const mis of misRows) {
-      const phys = await this.physicalRepo.findOne({
-        where: { id: mis.physicalVerificationId },
-      });
+      const info = await this.misCaseInfo(mis);
       const preview = mis.billingPreview || [];
       const amount = preview.reduce((s, l) => s + (Number(l.amount) || 0), 0);
       const unitRate = preview.length === 1 ? Number(preview[0].unitRate) || amount : amount;
       const descParts = [
-        `MIS ${(phys as any)?.requestNumber || mis.physicalVerificationId.slice(0, 8)}`,
-        (phys as any)?.customerName,
+        `MIS ${info.requestNumber || (mis.physicalVerificationId ?? mis.id).slice(0, 8)}`,
+        info.customerName,
         preview
           .map((p) => p.verificationSubCategoryName || p.verificationTypeName)
           .filter(Boolean)

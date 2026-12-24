@@ -2,15 +2,22 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   Max,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { PHYSICAL_FORM_FIELD_TYPES } from '../interfaces/physical-form-template.interface';
+import {
+  PHYSICAL_FORM_FIELD_TYPES,
+  PHYSICAL_FORM_SCOPES,
+  type PhysicalFormScope,
+} from '../interfaces/physical-form-template.interface';
 
 class FieldOptionDto {
   @IsString() label!: string;
@@ -53,6 +60,20 @@ export class UpsertPhysicalFormTemplateDto {
   @IsString()
   verificationSubCategory!: string;
 
+  @IsOptional()
+  @IsIn(PHYSICAL_FORM_SCOPES)
+  formScope?: PhysicalFormScope;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  documentType?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(5000)
+  statementTemplate?: string | null;
+
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => FormSectionDto)
@@ -73,6 +94,7 @@ export class UpsertPhysicalFormTemplateDto {
 export class ListPhysicalFormTemplateQueryDto {
   @IsOptional() @IsString() physicalVerificationType?: string;
   @IsOptional() @IsString() verificationSubCategory?: string;
+  @IsOptional() @IsIn(PHYSICAL_FORM_SCOPES) formScope?: PhysicalFormScope;
   @IsOptional() @IsString() search?: string;
 }
 
@@ -82,9 +104,36 @@ export class ResolvePhysicalFormTemplateQueryDto {
 
   @IsString()
   verificationSubCategory!: string;
+
+  @IsOptional()
+  @IsIn(PHYSICAL_FORM_SCOPES)
+  formScope?: PhysicalFormScope;
+
+  @IsOptional()
+  @IsString()
+  documentType?: string;
 }
 
 export class SubmitCustomFormAnswersDto {
   @IsOptional()
   answers?: Record<string, string | string[] | number | boolean | null>;
+}
+
+export class SaveDocumentFormDto {
+  @IsObject()
+  answers!: Record<string, string | string[] | number | boolean | null>;
+}
+
+export class GenerateStatementDto {
+  /** Document forms: answers to save before generating; visits use the agent's saved answers. */
+  @IsOptional()
+  @IsObject()
+  answers?: Record<string, string | string[] | number | boolean | null>;
+}
+
+export class SaveStatementDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(10000)
+  text!: string;
 }

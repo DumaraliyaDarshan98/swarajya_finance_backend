@@ -6,10 +6,17 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
-import type { PhysicalFormSection } from '../interfaces/physical-form-template.interface';
+import type {
+  PhysicalFormScope,
+  PhysicalFormSection,
+} from '../interfaces/physical-form-template.interface';
 
 @Entity('physical_form_templates')
-@Index(['physicalVerificationType', 'verificationSubCategory'], { unique: true })
+@Index(
+  'uq_physical_form_scope',
+  ['physicalVerificationType', 'verificationSubCategory', 'formScope', 'documentType'],
+  { unique: true },
+)
 export class PhysicalFormTemplate {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -22,6 +29,17 @@ export class PhysicalFormTemplate {
 
   @Column({ name: 'verification_sub_category', type: 'varchar', length: 100 })
   verificationSubCategory: string;
+
+  @Column({ name: 'form_scope', type: 'varchar', length: 20, default: 'FIELD_VISIT' })
+  formScope: PhysicalFormScope;
+
+  /** DOCUMENT scope only: document type this form applies to; '' = any document of the case. */
+  @Column({ name: 'document_type', type: 'varchar', length: 100, default: '' })
+  documentType: string;
+
+  /** Optional statement wording with {{placeholders}}; blank = auto-composed statement. */
+  @Column({ name: 'statement_template', type: 'text', nullable: true })
+  statementTemplate: string | null;
 
   @Column({ type: 'json' })
   sections: PhysicalFormSection[];

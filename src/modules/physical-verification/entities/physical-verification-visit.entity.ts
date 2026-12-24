@@ -17,6 +17,7 @@ import type {
   PhysicalVisitAddressType,
   VisitFieldAgentSubmission,
 } from '../interfaces/physical-verification-visit.interface';
+import type { PhysicalFormStatement } from '../interfaces/physical-form-template.interface';
 
 export type VisitAutoAssignMeta = {
   declinedAgentUserIds?: string[];
@@ -82,6 +83,9 @@ export class PhysicalVerificationVisit {
 
   @Column({ name: 'form_auto_approved', type: 'boolean', default: false })
   formAutoApproved: boolean;
+
+  @Column({ name: 'form_statement', type: 'json', nullable: true })
+  formStatement: PhysicalFormStatement | null;
 
   /** Decline history + retry count for visit-level auto-assign pipeline. */
   @Column({ name: 'auto_assign_meta', type: 'json', nullable: true })

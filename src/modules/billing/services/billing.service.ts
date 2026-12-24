@@ -526,7 +526,9 @@ export class BillingService {
       },
       order: { decidedAt: 'ASC' },
     });
-    const acceptedIds = acceptedMis.map((m) => m.physicalVerificationId);
+    const acceptedIds = acceptedMis
+      .map((m) => m.physicalVerificationId)
+      .filter((id): id is string => !!id);
     const physicalRows = acceptedIds.length
       ? await this.physicalRepo.find({
           where: {
@@ -582,17 +584,22 @@ export class BillingService {
     const subName = new Map(subs.map((s) => [s.id, s.name]));
 
     for (const mis of acceptedMis) {
-      const phys = physById.get(mis.physicalVerificationId);
-      if (!phys) continue;
+      const phys = mis.physicalVerificationId ? physById.get(mis.physicalVerificationId) : undefined;
+      const manual = !mis.physicalVerificationId ? mis.manualCase : null;
+      if (!phys && !manual) continue;
+      if (manual && !mis.billingPreview?.length) continue;
       usage.physicalVerifications += 1;
-      const whenDate = mis.decidedAt || phys.reportGeneratedAt || phys.createdAt;
+      const whenDate = mis.decidedAt || phys?.reportGeneratedAt || phys?.createdAt || mis.createdAt;
       const when = whenDate.toISOString();
+      const customerName = phys?.customerName || manual?.customerName || '';
       const selections =
-        mis.billingPreview?.length
-          ? mis.billingPreview.map((l) => ({
+        mis.billingPreview?.length || !phys
+          ? (mis.billingPreview ?? []).map((l) => ({
               verificationTypeId: l.verificationTypeId,
               verificationSubCategoryId: l.verificationSubCategoryId,
               unitRate: money(num(l.unitRate)),
+              quantity: Math.max(1, Math.floor(num(l.quantity ?? 1)) || 1),
+              amount: money(num(l.amount)),
               tLabel:
                 l.verificationTypeName ||
                 typeName.get(l.verificationTypeId) ||
@@ -603,13 +610,13 @@ export class BillingService {
                 l.verificationSubCategoryId,
             }))
           : (
-              phys.verificationSelections?.length
-                ? phys.verificationSelections
-                : phys.physicalVerificationType && phys.verificationSubCategory
+              phys!.verificationSelections?.length
+                ? phys!.verificationSelections
+                : phys!.physicalVerificationType && phys!.verificationSubCategory
                   ? [
                       {
-                        verificationTypeId: phys.physicalVerificationType,
-                        verificationSubCategoryId: phys.verificationSubCategory,
+                        verificationTypeId: phys!.physicalVerificationType,
+                        verificationSubCategoryId: phys!.verificationSubCategory,
                       },
                     ]
                   : []
@@ -619,9 +626,12 @@ export class BillingService {
                   `${s.verificationTypeId}::${s.verificationSubCategoryId}`,
                 ) ?? 0,
               );
+              const quantity = Math.max(1, Math.floor(num((s as { quantity?: number }).quantity ?? 1)) || 1);
               return {
                 ...s,
                 unitRate,
+                quantity,
+                amount: money(unitRate * quantity),
                 tLabel:
                   typeName.get(s.verificationTypeId) ||
                   s.verificationTypeId ||
@@ -638,14 +648,14 @@ export class BillingService {
           category: 'PHYSICAL_VERIFICATION',
           categoryLabel: 'Physical verification',
           occurredAt: when,
-          quantity: 1,
+          quantity: sel.quantity,
           unitRate: sel.unitRate,
-          amount: sel.unitRate,
-          description: `Physical closed (MIS accepted) — ${sel.tLabel} / ${sel.sLabel}${
-            phys.customerName ? ` — ${phys.customerName}` : ''
+          amount: sel.amount,
+          description: `${manual ? 'Physical MIS (entered manually)' : 'Physical closed (MIS accepted)'} — ${sel.tLabel} / ${sel.sLabel}${
+            customerName ? ` — ${customerName}` : ''
           }`,
           referenceType: 'physical',
-          referenceId: phys.id,
+          referenceId: phys?.id ?? mis.id,
           meta: {
             verificationTypeId: sel.verificationTypeId,
             verificationSubCategoryId: sel.verificationSubCategoryId,

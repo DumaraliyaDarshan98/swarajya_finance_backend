@@ -32,7 +32,7 @@ export type PhysicalMisActivity = {
   byName: string | null;
   message: string | null;
   /** Amount changes for EDITED entries. */
-  changes?: { line: string; field: 'unitRate' | 'amount'; from: number; to: number }[];
+  changes?: { line: string; field: 'unitRate' | 'quantity' | 'amount'; from: number; to: number }[];
   statusBefore?: PhysicalMisStatus;
   statusAfter?: PhysicalMisStatus;
   at: string;
@@ -44,7 +44,17 @@ export type PhysicalMisBillingLine = {
   verificationTypeName?: string;
   verificationSubCategoryName?: string;
   unitRate: number;
+  /** Document count; missing on older rows = 1. amount = unitRate × quantity unless edited. */
+  quantity?: number;
   amount: number;
+};
+
+/** Case details for MIS entered directly, without a physical verification case. */
+export type PhysicalMisManualCase = {
+  customerName: string;
+  requestNumber: string | null;
+  product: string | null;
+  closedAt: string | null;
 };
 
 @Entity('physical_verification_mis')
@@ -56,9 +66,13 @@ export class PhysicalVerificationMis {
   @Index()
   clientId: string;
 
-  @Column({ name: 'physical_verification_id', type: 'varchar', length: 36 })
+  /** Null for manually entered MIS (see `manualCase`). */
+  @Column({ name: 'physical_verification_id', type: 'varchar', length: 36, nullable: true })
   @Index({ unique: true })
-  physicalVerificationId: string;
+  physicalVerificationId: string | null;
+
+  @Column({ name: 'manual_case', type: 'json', nullable: true })
+  manualCase: PhysicalMisManualCase | null;
 
   @Column({ type: 'varchar', length: 20, default: 'PENDING' })
   status: PhysicalMisStatus;

@@ -42,9 +42,25 @@ import type {
   PhysicalPartyDetails,
   PhysicalVerificationStatus,
   DocumentTypeVerification,
+  DocumentVerificationForm,
 } from '../interfaces/physical-verification.interface';
 import type { FieldAgentSubmission } from '../interfaces/field-agent-submission.interface';
+import type { PhysicalFormAnswers } from '../interfaces/physical-form-template.interface';
 import { buildPhysicalReport } from '../helpers/build-report.helper';
+import {
+  buildAnswerRows,
+  generateFormStatement,
+  missingRequiredLabels,
+  type StatementContext,
+} from '../helpers/physical-form-statement.helper';
+import { generateCaseReportStatement } from '../helpers/case-report-statement.helper';
+import { scoreFormAnswers } from '../helpers/physical-form-score.helper';
+import type { PhysicalFormTemplate } from '../entities/physical-form-template.entity';
+import type {
+  GenerateStatementDto,
+  SaveDocumentFormDto,
+  SaveStatementDto,
+} from '../dto/physical-form-template.dto';
 import { User } from '../../user/entities/user.entity';
 import { FieldAssistant } from '../../field-assistance/entities/field-assistant.entity';
 import { FieldAgentWalletService } from '../../field-agent-wallet/services/field-agent-wallet.service';
@@ -447,6 +463,7 @@ export class PhysicalVerificationService {
           .map((s) => ({
             verificationTypeId: (s.verificationTypeId || '').trim(),
             verificationSubCategoryId: (s.verificationSubCategoryId || '').trim(),
+            quantity: Math.max(1, Math.floor(Number(s.quantity) || 1)),
           }))
           .filter((s) => s.verificationTypeId && s.verificationSubCategoryId)
       : null;
@@ -466,6 +483,7 @@ export class PhysicalVerificationService {
               {
                 verificationTypeId: primaryType,
                 verificationSubCategoryId: primarySub,
+                quantity: 1,
               },
             ]
           : existing?.verificationSelections ?? null,
@@ -521,14 +539,19 @@ export class PhysicalVerificationService {
     };
   }
 
-  /** Keep an existing review only when the same document (type + key + file) is resent unchanged. */
+  /**
+   * Keep an existing review and sampler verification form only when the same document
+   * (type + key + file) is resent unchanged.
+   */
   private carryDocumentReviews(
     incoming: DocumentTypeVerification[],
     existing: DocumentTypeVerification[],
   ): DocumentTypeVerification[] {
     const sig = (d: DocumentTypeVerification) =>
       [d.documentType, d.documentPrimaryKey, d.fileUrl ?? ''].map((v) => (v ?? '').trim()).join('|');
-    const reviewed = new Map(existing.filter((d) => d.reviewStatus).map((d) => [sig(d), d]));
+    const reviewed = new Map(
+      existing.filter((d) => d.reviewStatus || d.verificationForm).map((d) => [sig(d), d]),
+    );
     return incoming.map((d) => {
       const prev = reviewed.get(sig(d));
       const base: DocumentTypeVerification = {
@@ -542,11 +565,16 @@ export class PhysicalVerificationService {
       if (!prev) return base;
       return {
         ...base,
-        reviewStatus: prev.reviewStatus,
-        reviewNote: prev.reviewNote ?? null,
-        reviewedByUserId: prev.reviewedByUserId ?? null,
-        reviewedByName: prev.reviewedByName ?? null,
-        reviewedAt: prev.reviewedAt ?? null,
+        ...(prev.reviewStatus
+          ? {
+              reviewStatus: prev.reviewStatus,
+              reviewNote: prev.reviewNote ?? null,
+              reviewedByUserId: prev.reviewedByUserId ?? null,
+              reviewedByName: prev.reviewedByName ?? null,
+              reviewedAt: prev.reviewedAt ?? null,
+            }
+          : {}),
+        verificationForm: prev.verificationForm ?? null,
       };
     });
   }
@@ -1896,6 +1924,16 @@ export class PhysicalVerificationService {
       });
     }
 
+    // Automatic completion has no sampler to write it, so the system composes the statement.
+    if (!record.reportStatement?.text?.trim()) {
+      record.reportStatement = {
+        text: generateCaseReportStatement(record, visits).text,
+        generatedAt: new Date().toISOString(),
+        generatedByUserId: null,
+        generatedByName: 'System',
+        edited: false,
+      };
+    }
     record.reportPayload = buildPhysicalReport(record, visits, template);
     record.status = 'REPORT_GENERATED';
     record.reportGeneratedAt = new Date();
@@ -1905,6 +1943,141 @@ export class PhysicalVerificationService {
     await this.misService.ensurePendingForClosedCase(saved).catch(() => undefined);
     await this.notify.caseChanged(saved);
     return saved;
+  }
+
+  /**
+   * Re-open a closed case: back to Sampler Review so it can be edited and closed again.
+   * Allowed for super admins, platform users with access to the case (Verification / Final report edit)
+   * and the client admin of the case's client. A comment is required; each re-open is logged.
+   */
+  async reopen(
+    id: string,
+    user: AuthedUser,
+    comment: string | undefined,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    const isClientAdmin = user.role === Role.CLIENT_ADMIN;
+    if (!isPlatformStaff(user.role) && !isClientAdmin) {
+      throw new ForbiddenException('Only client admins and platform staff can re-open a case');
+    }
+    if (user.role === Role.INTERNAL_USER) {
+      const allowed =
+        !!user.sub &&
+        ((await this.permissions.userHasPermission(user.sub, user.role, 'VERIFICATION', ['EDIT'])) ||
+          (await this.permissions.userHasPermission(user.sub, user.role, 'PV_FINAL_REPORT', ['EDIT'])));
+      if (!allowed) throw new ForbiddenException('You need edit access to verifications to re-open a case');
+    }
+    const text = comment?.trim();
+    if (!text) throw new BadRequestException('Add a comment explaining why the case is re-opened');
+    if (text.length > 2000) throw new BadRequestException('Comment is too long (max 2000 characters)');
+
+    const record = await this.findOwned(id, user);
+    if (record.status !== 'REPORT_GENERATED') {
+      throw new BadRequestException('Only closed cases can be re-opened');
+    }
+
+    const previousClosedAt = record.reportGeneratedAt ?? null;
+    record.status = 'IN_PROGRESS';
+    record.reportGeneratedAt = null;
+    const saved = await this.repo.save(record);
+
+    const performerName = (await this.resolvePerformerName(user.sub)) ?? (isClientAdmin ? 'Client admin' : 'Sampler');
+    const mis = await this.misService.holdForReopenedCase(saved, performerName, text).catch(() => null);
+    await this.addLog(saved.id, 'REOPENED', `${performerName} re-opened the case: ${text}`, user.sub, {
+      comment: text,
+      side: isClientAdmin ? 'CLIENT' : 'PLATFORM',
+      from: 'REPORT_GENERATED',
+      to: 'IN_PROGRESS',
+      previousClosedAt,
+      finalStatus: saved.finalStatus ?? null,
+      mis,
+    });
+    await this.notify.caseChanged(saved);
+    return {
+      code: HttpStatus.OK,
+      message: 'Case re-opened — it is back in Sampler Review',
+      data: saved,
+    };
+  }
+
+  /** Close / re-open history of a case, newest first (visible to everyone who can open the case). */
+  async reopenHistory(id: string, user: AuthedUser): Promise<APIResponseInterface<PhysicalLog[]>> {
+    await this.findOwned(id, user);
+    const logs = await this.logRepo.find({
+      where: { physicalVerificationId: id, action: In(['REOPENED', 'COMPLETED']) as any },
+      order: { createdAt: 'DESC' },
+    });
+    return { code: HttpStatus.OK, message: 'Re-open history fetched', data: logs };
+  }
+
+  private async loadForReportStatement(id: string, user: AuthedUser): Promise<PhysicalVerification> {
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can write the report statement');
+    }
+    const record = await this.findOwned(id, user);
+    if (['DRAFT', 'CANCEL', 'FAILED'].includes(record.status)) {
+      throw new BadRequestException('The report statement can be written only on submitted, open cases');
+    }
+    if (record.status === 'REPORT_GENERATED') {
+      throw new BadRequestException('The report is already generated; re-open the case to change the statement');
+    }
+    return record;
+  }
+
+  /** Composes one statement for the whole case from the visits, documents and outcome. */
+  async generateReportStatement(
+    id: string,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    const record = await this.loadForReportStatement(id, user);
+    const visits = await this.visitService.getVisitsForParentId(record.id);
+    const performerName = await this.resolvePerformerName(user.sub);
+    const generated = generateCaseReportStatement(record, visits);
+    record.reportStatement = {
+      text: generated.text,
+      generatedAt: new Date().toISOString(),
+      generatedByUserId: user.sub ?? null,
+      generatedByName: performerName,
+      edited: false,
+    };
+    const saved = await this.repo.save(record);
+    await this.addLog(
+      saved.id,
+      'STATEMENT_GENERATED',
+      `${performerName ?? 'Sampler'} generated the report verification statement`,
+      user.sub,
+      { scope: 'REPORT', outcome: generated.outcome },
+    );
+    return { code: HttpStatus.OK, message: 'Statement generated', data: saved };
+  }
+
+  async saveReportStatement(
+    id: string,
+    dto: SaveStatementDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    const text = dto.text?.trim();
+    if (!text) throw new BadRequestException('The statement cannot be empty');
+    const record = await this.loadForReportStatement(id, user);
+    const performerName = await this.resolvePerformerName(user.sub);
+    const hadStatement = !!record.reportStatement?.text?.trim();
+    record.reportStatement = {
+      text,
+      generatedAt: new Date().toISOString(),
+      generatedByUserId: user.sub ?? null,
+      generatedByName: performerName,
+      edited: true,
+    };
+    const saved = await this.repo.save(record);
+    await this.addLog(
+      saved.id,
+      'STATEMENT_UPDATED',
+      hadStatement
+        ? `${performerName ?? 'Sampler'} edited the report verification statement`
+        : `${performerName ?? 'Sampler'} wrote the report verification statement`,
+      user.sub,
+      { scope: 'REPORT' },
+    );
+    return { code: HttpStatus.OK, message: 'Statement saved', data: saved };
   }
 
   /** Final outcome of the case. Can be changed until the report is generated; history is logged. */
@@ -1975,6 +2148,11 @@ export class PhysicalVerificationService {
         message: 'Physical verification already completed',
         data: record,
       };
+    }
+    if (!record.reportStatement?.text?.trim()) {
+      throw new BadRequestException(
+        'Generate or write the verification statement before generating the report',
+      );
     }
     if (!dto.finalStatus && !record.finalStatus) {
       throw new BadRequestException(
@@ -2266,6 +2444,12 @@ export class PhysicalVerificationService {
           : 'Please add a remark when approving a document',
       );
     }
+    if (
+      !docs[index].verificationForm &&
+      (await this.formTemplateService.findDocumentTemplate(this.casePairs(record), docs[index].documentType))
+    ) {
+      throw new BadRequestException('Fill and submit the verification form before approving or rejecting this document');
+    }
     const performerName = await this.resolvePerformerName(user.sub);
     const reviewedAt = new Date().toISOString();
     docs[index] = {
@@ -2295,6 +2479,239 @@ export class PhysicalVerificationService {
       message: dto.status === 'APPROVED' ? 'Document approved' : 'Document rejected',
       data: saved,
     };
+  }
+
+  // ------------------------------------------------------------ document verification forms
+
+  /** Case type/sub pairs in priority order: primary pair first, then billing selections. */
+  private casePairs(record: PhysicalVerification): { type: string; sub: string }[] {
+    const pairs = [
+      { type: record.physicalVerificationType ?? '', sub: record.verificationSubCategory ?? record.fiType ?? '' },
+      ...(record.verificationSelections ?? []).map((s) => ({
+        type: s.verificationTypeId,
+        sub: s.verificationSubCategoryId,
+      })),
+    ];
+    const seen = new Set<string>();
+    return pairs.filter((p) => {
+      const key = `${p.type}|${p.sub}`;
+      if (!p.type || !p.sub || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  private documentStatementContext(
+    record: PhysicalVerification,
+    doc: DocumentTypeVerification,
+    reviewerName: string | null,
+  ): StatementContext {
+    return {
+      subject: 'DOCUMENT',
+      requestNumber: record.agreementNumber || record.applicant?.agreementNumber || null,
+      applicantName: record.applicant?.customerName || record.customerName || null,
+      coApplicantName: record.hasCoApplicant ? record.coApplicant?.customerName || null : null,
+      documentType: doc.documentType || null,
+      documentNumber: doc.documentPrimaryKey || null,
+      reviewerName,
+      date: new Date(),
+    };
+  }
+
+  private async loadDocumentForEdit(
+    id: string,
+    index: number,
+    user: AuthedUser,
+  ): Promise<{ record: PhysicalVerification; docs: DocumentTypeVerification[] }> {
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can fill document verification forms');
+    }
+    const record = await this.findOwned(id, user);
+    if (!modeNeedsDocuments(record.verificationMode)) {
+      throw new BadRequestException('This case has no document verification');
+    }
+    if (['DRAFT', 'REPORT_GENERATED', 'CANCEL'].includes(record.status)) {
+      throw new BadRequestException('Document forms can be changed only on submitted, open cases');
+    }
+    const docs = [...(record.documentTypeVerifications ?? [])];
+    if (!Number.isInteger(index) || index < 0 || index >= docs.length) {
+      throw new NotFoundException('Document not found');
+    }
+    return { record, docs };
+  }
+
+  private async requireDocumentTemplate(
+    record: PhysicalVerification,
+    doc: DocumentTypeVerification,
+  ): Promise<PhysicalFormTemplate> {
+    const template = await this.formTemplateService.findDocumentTemplate(
+      this.casePairs(record),
+      doc.documentType,
+    );
+    if (!template) {
+      throw new BadRequestException(
+        'No active form is set up in the form builder for this verification type and sub category',
+      );
+    }
+    return template;
+  }
+
+  private buildDocumentForm(
+    template: PhysicalFormTemplate,
+    answers: PhysicalFormAnswers,
+    previous: DocumentVerificationForm | null | undefined,
+    user: AuthedUser,
+    performerName: string | null,
+  ): DocumentVerificationForm {
+    const score = scoreFormAnswers(template.sections, answers);
+    return {
+      templateId: template.id,
+      templateName: template.name,
+      answers,
+      answerRows: buildAnswerRows(template.sections, answers),
+      matchPercent: score.total ? score.percent : null,
+      statement: previous?.templateId === template.id ? previous.statement ?? null : null,
+      savedAt: new Date().toISOString(),
+      savedByUserId: user.sub ?? null,
+      savedByName: performerName,
+    };
+  }
+
+  /** Document form (from the form builder) per document index; null when none is configured. */
+  async getDocumentForms(
+    id: string,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<{ index: number; template: PhysicalFormTemplate | null }[]>> {
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can view document verification forms');
+    }
+    const record = await this.findOwned(id, user);
+    const pairs = this.casePairs(record);
+    const data = await Promise.all(
+      (record.documentTypeVerifications ?? []).map(async (doc, index) => ({
+        index,
+        template: this.hasDocumentContent(doc)
+          ? await this.formTemplateService.findDocumentTemplate(pairs, doc.documentType)
+          : null,
+      })),
+    );
+    return { code: HttpStatus.OK, message: 'Document forms resolved', data };
+  }
+
+  async saveDocumentForm(
+    id: string,
+    index: number,
+    dto: SaveDocumentFormDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    const { record, docs } = await this.loadDocumentForEdit(id, index, user);
+    const template = await this.requireDocumentTemplate(record, docs[index]);
+    const missing = missingRequiredLabels(template.sections, dto.answers ?? {});
+    if (missing.length) {
+      throw new BadRequestException(`Fill the required fields first: ${missing.join(', ')}`);
+    }
+    const performerName = await this.resolvePerformerName(user.sub);
+    docs[index] = {
+      ...docs[index],
+      verificationForm: this.buildDocumentForm(
+        template,
+        dto.answers ?? {},
+        docs[index].verificationForm,
+        user,
+        performerName,
+      ),
+    };
+    record.documentTypeVerifications = docs;
+    const saved = await this.repo.save(record);
+    const label = docs[index].documentType?.trim() || `Document ${index + 1}`;
+    await this.addLog(
+      saved.id,
+      'DOCUMENT_FORM_SAVED',
+      `${performerName ?? 'Sampler'} submitted the verification form for ${label}`,
+      user.sub,
+      { index, documentType: label, templateId: template.id },
+    );
+    return { code: HttpStatus.OK, message: 'Verification form saved', data: saved };
+  }
+
+  async generateDocumentStatement(
+    id: string,
+    index: number,
+    dto: GenerateStatementDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    const { record, docs } = await this.loadDocumentForEdit(id, index, user);
+    const doc = docs[index];
+    const template = await this.requireDocumentTemplate(record, doc);
+    const answers = dto.answers ?? doc.verificationForm?.answers ?? {};
+    const missing = missingRequiredLabels(template.sections, answers);
+    if (missing.length) {
+      throw new BadRequestException(`Fill the required fields first: ${missing.join(', ')}`);
+    }
+    const performerName = await this.resolvePerformerName(user.sub);
+    const form = this.buildDocumentForm(template, answers, doc.verificationForm, user, performerName);
+    const generated = generateFormStatement(
+      template,
+      answers,
+      this.documentStatementContext(record, doc, performerName),
+    );
+    form.statement = {
+      text: generated.text,
+      generatedAt: new Date().toISOString(),
+      generatedByUserId: user.sub ?? null,
+      generatedByName: performerName,
+      edited: false,
+    };
+    docs[index] = { ...doc, verificationForm: form };
+    record.documentTypeVerifications = docs;
+    const saved = await this.repo.save(record);
+    const label = doc.documentType?.trim() || `Document ${index + 1}`;
+    await this.addLog(
+      saved.id,
+      'STATEMENT_GENERATED',
+      `${performerName ?? 'Sampler'} generated the verification statement for ${label}`,
+      user.sub,
+      { index, documentType: label, outcome: generated.outcome, matchPercent: generated.matchPercent },
+    );
+    return { code: HttpStatus.OK, message: 'Statement generated', data: saved };
+  }
+
+  async saveDocumentStatement(
+    id: string,
+    index: number,
+    dto: SaveStatementDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerification>> {
+    const { record, docs } = await this.loadDocumentForEdit(id, index, user);
+    const form = docs[index].verificationForm;
+    if (!form) {
+      throw new BadRequestException('Fill the verification form and generate the statement first');
+    }
+    const performerName = await this.resolvePerformerName(user.sub);
+    docs[index] = {
+      ...docs[index],
+      verificationForm: {
+        ...form,
+        statement: {
+          text: dto.text.trim(),
+          generatedAt: new Date().toISOString(),
+          generatedByUserId: user.sub ?? null,
+          generatedByName: performerName,
+          edited: true,
+        },
+      },
+    };
+    record.documentTypeVerifications = docs;
+    const saved = await this.repo.save(record);
+    const label = docs[index].documentType?.trim() || `Document ${index + 1}`;
+    await this.addLog(
+      saved.id,
+      'STATEMENT_UPDATED',
+      `${performerName ?? 'Sampler'} edited the verification statement for ${label}`,
+      user.sub,
+      { index, documentType: label },
+    );
+    return { code: HttpStatus.OK, message: 'Statement saved', data: saved };
   }
 
   async delete(id: string, user: AuthedUser): Promise<APIResponseInterface<null>> {

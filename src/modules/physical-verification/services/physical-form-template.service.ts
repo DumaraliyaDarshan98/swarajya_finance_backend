@@ -15,9 +15,19 @@ import {
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import {
   PHYSICAL_FORM_AUTO_APPROVE_THRESHOLD,
+  type PhysicalFormScope,
   type PhysicalFormSection,
 } from '../interfaces/physical-form-template.interface';
 import { sanitizeTemplateForAgent } from '../helpers/physical-form-score.helper';
+
+export type DocumentFormOption = {
+  documentType: string;
+  physicalVerificationType: string;
+  verificationSubCategory: string;
+  name: string;
+};
+
+const normalizeDocType = (v?: string | null) => (v ?? '').trim().replace(/\s+/g, ' ');
 
 @Injectable()
 export class PhysicalFormTemplateService {
@@ -47,6 +57,27 @@ export class PhysicalFormTemplateService {
     }));
   }
 
+  /** Scope + document type as stored: field-visit forms never carry a document type. */
+  private scopeKey(dto: { formScope?: PhysicalFormScope; documentType?: string | null }): {
+    formScope: PhysicalFormScope;
+    documentType: string;
+  } {
+    const formScope: PhysicalFormScope = dto.formScope === 'DOCUMENT' ? 'DOCUMENT' : 'FIELD_VISIT';
+    return {
+      formScope,
+      documentType: formScope === 'DOCUMENT' ? normalizeDocType(dto.documentType) : '',
+    };
+  }
+
+  private duplicateMessage(formScope: PhysicalFormScope, documentType: string): string {
+    if (formScope === 'FIELD_VISIT') {
+      return 'A field visit form already exists for this verification type and sub category';
+    }
+    return documentType
+      ? `A document form for "${documentType}" already exists for this verification type and sub category`
+      : 'A document form for all document types already exists for this verification type and sub category';
+  }
+
   async list(
     query: ListPhysicalFormTemplateQueryDto,
   ): Promise<APIResponseInterface<PhysicalFormTemplate[]>> {
@@ -61,10 +92,14 @@ export class PhysicalFormTemplateService {
         sub: query.verificationSubCategory.trim(),
       });
     }
+    if (query.formScope) {
+      qb.andWhere('t.form_scope = :scope', { scope: query.formScope });
+    }
     if (query.search?.trim()) {
-      qb.andWhere('(t.name LIKE :q OR t.verification_sub_category LIKE :q)', {
-        q: `%${query.search.trim()}%`,
-      });
+      qb.andWhere(
+        '(t.name LIKE :q OR t.verification_sub_category LIKE :q OR t.document_type LIKE :q)',
+        { q: `%${query.search.trim()}%` },
+      );
     }
     const data = await qb.getMany();
     return { code: HttpStatus.OK, message: 'Form templates fetched', data };
@@ -80,19 +115,18 @@ export class PhysicalFormTemplateService {
     physicalVerificationType: string,
     verificationSubCategory: string,
     forAgent = false,
+    formScope: PhysicalFormScope = 'FIELD_VISIT',
+    documentType?: string | null,
   ): Promise<APIResponseInterface<PhysicalFormTemplate | null>> {
     const type = physicalVerificationType?.trim();
     const sub = verificationSubCategory?.trim();
     if (!type || !sub) {
       throw new BadRequestException('Verification type and sub category are required');
     }
-    const row = await this.repo.findOne({
-      where: {
-        physicalVerificationType: type,
-        verificationSubCategory: sub,
-        isActive: true,
-      },
-    });
+    const row =
+      formScope === 'DOCUMENT'
+        ? await this.findDocumentTemplate([{ type, sub }], documentType)
+        : await this.findActiveForCase(type, sub);
     if (!row) {
       return { code: HttpStatus.OK, message: 'No active form template', data: null };
     }
@@ -109,23 +143,43 @@ export class PhysicalFormTemplateService {
     return { code: HttpStatus.OK, message: 'Form template resolved', data: row };
   }
 
+  /** Active document forms, used by the request form to suggest document types. */
+  async listDocumentForms(): Promise<APIResponseInterface<DocumentFormOption[]>> {
+    const rows = await this.repo.find({
+      where: { formScope: 'DOCUMENT', isActive: true },
+      order: { documentType: 'ASC' },
+    });
+    return {
+      code: HttpStatus.OK,
+      message: 'Document forms fetched',
+      data: rows.map((r) => ({
+        documentType: r.documentType,
+        physicalVerificationType: r.physicalVerificationType,
+        verificationSubCategory: r.verificationSubCategory,
+        name: r.name,
+      })),
+    };
+  }
+
   async create(
     dto: UpsertPhysicalFormTemplateDto,
   ): Promise<APIResponseInterface<PhysicalFormTemplate>> {
     const type = dto.physicalVerificationType.trim();
     const sub = dto.verificationSubCategory.trim();
+    const { formScope, documentType } = this.scopeKey(dto);
     const existing = await this.repo.findOne({
-      where: { physicalVerificationType: type, verificationSubCategory: sub },
+      where: { physicalVerificationType: type, verificationSubCategory: sub, formScope, documentType },
     });
     if (existing) {
-      throw new ConflictException(
-        'A form template already exists for this verification type and sub category',
-      );
+      throw new ConflictException(this.duplicateMessage(formScope, documentType));
     }
     const entity = this.repo.create({
       name: dto.name.trim(),
       physicalVerificationType: type,
       verificationSubCategory: sub,
+      formScope,
+      documentType,
+      statementTemplate: dto.statementTemplate?.trim() || null,
       sections: this.normalizeSections(dto.sections as PhysicalFormSection[]),
       isActive: dto.isActive ?? true,
       autoApproveThreshold:
@@ -144,18 +198,25 @@ export class PhysicalFormTemplateService {
 
     const type = dto.physicalVerificationType.trim();
     const sub = dto.verificationSubCategory.trim();
+    const { formScope, documentType } = this.scopeKey({
+      formScope: dto.formScope ?? row.formScope,
+      documentType: dto.documentType ?? row.documentType,
+    });
     const clash = await this.repo.findOne({
-      where: { physicalVerificationType: type, verificationSubCategory: sub },
+      where: { physicalVerificationType: type, verificationSubCategory: sub, formScope, documentType },
     });
     if (clash && clash.id !== id) {
-      throw new ConflictException(
-        'Another form template already uses this verification type and sub category',
-      );
+      throw new ConflictException(this.duplicateMessage(formScope, documentType));
     }
 
     row.name = dto.name.trim();
     row.physicalVerificationType = type;
     row.verificationSubCategory = sub;
+    row.formScope = formScope;
+    row.documentType = documentType;
+    if (dto.statementTemplate !== undefined) {
+      row.statementTemplate = dto.statementTemplate?.trim() || null;
+    }
     row.sections = this.normalizeSections(dto.sections as PhysicalFormSection[]);
     row.isActive = dto.isActive ?? row.isActive;
     if (dto.autoApproveThreshold != null) {
@@ -172,6 +233,12 @@ export class PhysicalFormTemplateService {
     return { code: HttpStatus.OK, message: 'Form template deleted', data: null };
   }
 
+  async findById(id?: string | null): Promise<PhysicalFormTemplate | null> {
+    if (!id) return null;
+    return this.repo.findOne({ where: { id } });
+  }
+
+  /** Field-visit form filled by the agent. */
   async findActiveForCase(
     physicalVerificationType?: string | null,
     verificationSubCategory?: string | null,
@@ -183,8 +250,43 @@ export class PhysicalFormTemplateService {
       where: {
         physicalVerificationType: type,
         verificationSubCategory: sub,
+        formScope: 'FIELD_VISIT',
         isActive: true,
       },
     });
+  }
+
+  /**
+   * Document form for one document: the first type/sub pair with a form for exactly this
+   * document type wins; otherwise the first "all document types" form.
+   */
+  async findDocumentTemplate(
+    pairs: { type?: string | null; sub?: string | null }[],
+    documentType?: string | null,
+  ): Promise<PhysicalFormTemplate | null> {
+    const clean = pairs
+      .map((p) => ({ type: p.type?.trim() ?? '', sub: p.sub?.trim() ?? '' }))
+      .filter((p) => p.type && p.sub);
+    if (!clean.length) return null;
+    const rows = await this.repo.find({
+      where: clean.map((p) => ({
+        physicalVerificationType: p.type,
+        verificationSubCategory: p.sub,
+        isActive: true,
+      })),
+    });
+    if (!rows.length) return null;
+    const wanted = normalizeDocType(documentType).toLowerCase();
+    const pairIndex = (r: PhysicalFormTemplate) =>
+      clean.findIndex((p) => p.type === r.physicalVerificationType && p.sub === r.verificationSubCategory);
+    const byPair = rows.slice().sort((a, b) => pairIndex(a) - pairIndex(b));
+    const docForms = byPair.filter((r) => r.formScope === 'DOCUMENT');
+    return (
+      (wanted && docForms.find((r) => normalizeDocType(r.documentType).toLowerCase() === wanted)) ||
+      docForms.find((r) => !normalizeDocType(r.documentType)) ||
+      // The verification type / sub category form built in the form builder.
+      byPair.find((r) => r.formScope !== 'DOCUMENT') ||
+      null
+    );
   }
 }

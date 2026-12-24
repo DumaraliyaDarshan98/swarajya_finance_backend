@@ -13,9 +13,12 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsInt,
+  IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
@@ -48,10 +51,78 @@ class MisLineEditDto {
   @Min(0)
   unitRate?: number;
 
+  /** Document count for the line (amount = rate × count when amount is not sent). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  quantity?: number;
+
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  amount: number;
+  amount?: number;
+}
+
+class CreateMisDto {
+  @IsString()
+  @IsNotEmpty()
+  physicalVerificationId: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => MisLineEditDto)
+  lines?: MisLineEditDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  comment?: string;
+}
+
+class ManualMisLineDto extends MisLineEditDto {
+  @IsString()
+  @IsNotEmpty()
+  verificationTypeId: string;
+
+  @IsString()
+  @IsNotEmpty()
+  verificationSubCategoryId: string;
+}
+
+class CreateManualMisDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  customerName: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  requestNumber?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  product?: string;
+
+  @IsOptional()
+  @IsString()
+  closedAt?: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => ManualMisLineDto)
+  lines: ManualMisLineDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  comment?: string;
 }
 
 class EditMisDto {
@@ -82,6 +153,34 @@ export class PhysicalVerificationMisController {
     @Request() req?: any,
   ) {
     return this.misService.listForClient(clientId, status, req?.user);
+  }
+
+  /** Platform: closed cases of the client that have no MIS yet. */
+  @Get('admin/clients/:clientId/mis/candidates')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  listCandidates(@Param('clientId') clientId: string, @Request() req: any) {
+    return this.misService.listCandidates(clientId, req.user);
+  }
+
+  /** Platform: add MIS for a closed case (client approves it). */
+  @Post('admin/clients/:clientId/mis')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  createForClient(@Param('clientId') clientId: string, @Body() body: CreateMisDto, @Request() req: any) {
+    return this.misService.create(clientId, req.user, body.physicalVerificationId, body.lines, body.comment);
+  }
+
+  /** Platform: verification type / sub category options with the client's rates. */
+  @Get('admin/clients/:clientId/mis/rate-card')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  rateCard(@Param('clientId') clientId: string, @Request() req: any) {
+    return this.misService.rateCard(clientId, req.user);
+  }
+
+  /** Platform: add MIS entered directly, without a physical case (client approves it). */
+  @Post('admin/clients/:clientId/mis/manual')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  createManualForClient(@Param('clientId') clientId: string, @Body() body: CreateManualMisDto, @Request() req: any) {
+    return this.misService.createManual(clientId, req.user, body);
   }
 
   /** Platform: edit amounts — the client must approve again. */
@@ -120,6 +219,32 @@ export class PhysicalVerificationMisController {
   @Roles(Role.CLIENT_ADMIN, Role.CLIENT_USER)
   listMine(@Request() req: any, @Query('status') status?: string) {
     return this.misService.listMine(req.user, status);
+  }
+
+  @Get('mis/me/candidates')
+  @Roles(Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  listMyCandidates(@Request() req: any) {
+    return this.misService.listMyCandidates(req.user);
+  }
+
+  /** Client portal: add MIS for a closed case (approved by the client on creation). */
+  @Post('mis/me')
+  @Roles(Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  createMine(@Body() body: CreateMisDto, @Request() req: any) {
+    return this.misService.createMine(req.user, body.physicalVerificationId, body.lines, body.comment);
+  }
+
+  @Get('mis/me/rate-card')
+  @Roles(Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  myRateCard(@Request() req: any) {
+    return this.misService.myRateCard(req.user);
+  }
+
+  /** Client portal: add MIS entered directly (approved on creation, billing-setup rates). */
+  @Post('mis/me/manual')
+  @Roles(Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  createMineManual(@Body() body: CreateManualMisDto, @Request() req: any) {
+    return this.misService.createMineManual(req.user, body);
   }
 
   @Post('mis/:id/accept')

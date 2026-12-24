@@ -3,13 +3,16 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsInt,
   IsLatitude,
   IsLongitude,
   IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -90,6 +93,14 @@ class VerificationSelectionDto {
 
   @IsString()
   verificationSubCategoryId!: string;
+
+  /** Document count billed for this pair (amount = rate × quantity). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  quantity?: number;
 }
 
 export class UpsertPhysicalVerificationDto {

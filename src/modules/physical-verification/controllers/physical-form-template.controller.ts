@@ -42,7 +42,16 @@ export class PhysicalFormTemplateController {
       query.physicalVerificationType,
       query.verificationSubCategory,
       forAgent,
+      query.formScope ?? 'FIELD_VISIT',
+      query.documentType,
     );
+  }
+
+  /** Document types that have an active document form (suggestions on the request form). */
+  @Get('document-forms')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  listDocumentForms() {
+    return this.service.listDocumentForms();
   }
 
   @Get(':id')

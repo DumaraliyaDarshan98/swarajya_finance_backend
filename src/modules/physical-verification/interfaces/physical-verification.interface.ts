@@ -14,6 +14,7 @@ export type PhysicalVerificationStatus =
   | 'CANCEL';
 
 export type { FieldAgentSubmission } from './field-agent-submission.interface';
+import type { PhysicalFormAnswers, PhysicalFormStatement } from './physical-form-template.interface';
 
 export interface PhysicalAddressBlock {
   flatPlotNo?: string;
@@ -93,6 +94,20 @@ export interface PhysicalPartyDetails {
 
 export type DocumentReviewStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
+/** Sampler-filled verification form (form builder, scope DOCUMENT) for one document. */
+export interface DocumentVerificationForm {
+  templateId: string;
+  templateName: string;
+  answers: PhysicalFormAnswers;
+  /** Label / value snapshot so the report stays readable if the template changes later. */
+  answerRows: PhysicalReportVisitAnswer[];
+  matchPercent?: number | null;
+  statement?: PhysicalFormStatement | null;
+  savedAt: string;
+  savedByUserId?: string | null;
+  savedByName?: string | null;
+}
+
 export interface DocumentTypeVerification {
   documentType: string;
   documentPrimaryKey: string;
@@ -107,6 +122,7 @@ export interface DocumentTypeVerification {
   reviewedByUserId?: string | null;
   reviewedByName?: string | null;
   reviewedAt?: string | null;
+  verificationForm?: DocumentVerificationForm | null;
 }
 
 export interface PhysicalReportVisitAnswer {
@@ -136,6 +152,7 @@ export interface PhysicalReportVisitSummary {
   longitude?: string | null;
   mapUrl?: string | null;
   photos: { label: string; url: string; mapLink?: string }[];
+  statement?: string | null;
 }
 
 export interface PhysicalReportPayload {
@@ -159,6 +176,12 @@ export interface PhysicalReportPayload {
     fileUrl?: string;
     addressKey?: string | null;
     addressLabel?: string;
+    reviewStatus?: DocumentReviewStatus;
+    reviewNote?: string | null;
+    formName?: string | null;
+    formAnswers?: PhysicalReportVisitAnswer[];
+    formMatchPercent?: number | null;
+    statement?: string | null;
   }[];
   visits: PhysicalReportVisitSummary[];
   finalReport: {
@@ -173,5 +196,8 @@ export interface PhysicalReportPayload {
     verifierNames: string;
     autoApproved: boolean;
     averageMatchPercent: number | null;
+    /** Overall verification statement for the whole case. */
+    statement?: string | null;
+    statementBy?: string | null;
   };
 }

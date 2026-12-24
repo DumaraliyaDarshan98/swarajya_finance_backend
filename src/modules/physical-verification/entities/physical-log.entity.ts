@@ -24,6 +24,7 @@ export type PhysicalLogAction =
   | 'APPROVED'
   | 'REJECTED'
   | 'COMPLETED'
+  | 'REOPENED'
   | 'FAILED'
   | 'AUTO_CALL_INITIATED'
   | 'AUTO_CALL_COMPLETED'
@@ -40,6 +41,9 @@ export type PhysicalLogAction =
   | 'RECORDING_ACCESSED'
   | 'DOCUMENT_APPROVED'
   | 'DOCUMENT_REJECTED'
+  | 'DOCUMENT_FORM_SAVED'
+  | 'STATEMENT_GENERATED'
+  | 'STATEMENT_UPDATED'
   | 'STATUS_CHANGED'
   | 'FINAL_STATUS_SET';
 

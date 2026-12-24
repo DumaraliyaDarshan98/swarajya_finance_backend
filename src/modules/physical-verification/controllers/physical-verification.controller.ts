@@ -34,7 +34,16 @@ import { AssignFieldAgentDto } from '../dto/assign-field-agent.dto';
 import { SaveFieldAgentSubmissionDto } from '../dto/save-field-agent-submission.dto';
 import { SaveVisitFieldAgentSubmissionDto } from '../dto/save-visit-field-agent-submission.dto';
 import { UpdateAgentTrackingDto } from '../dto/update-agent-tracking.dto';
-import { AdminReviewNoteDto, RejectPhysicalVerificationDto } from '../dto/admin-review.dto';
+import {
+  AdminReviewNoteDto,
+  RejectPhysicalVerificationDto,
+  ReopenPhysicalVerificationDto,
+} from '../dto/admin-review.dto';
+import {
+  GenerateStatementDto,
+  SaveDocumentFormDto,
+  SaveStatementDto,
+} from '../dto/physical-form-template.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
@@ -281,6 +290,24 @@ export class PhysicalVerificationController {
     return this.visitService.rejectVisit(visitId, dto, req.user);
   }
 
+  @Post('visits/:visitId/statement/generate')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_CASE_REVIEW', 'EDIT')
+  generateVisitStatement(@Param('visitId') visitId: string, @Request() req: AuthedReq) {
+    return this.visitService.generateVisitStatement(visitId, req.user);
+  }
+
+  @Patch('visits/:visitId/statement')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_CASE_REVIEW', 'EDIT')
+  saveVisitStatement(
+    @Param('visitId') visitId: string,
+    @Body() dto: SaveStatementDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.visitService.saveVisitStatement(visitId, dto, req.user);
+  }
+
   // File viewing is public (unguessable UUID filenames) via PhysicalVerificationFilesController
   // so Angular <img src> on :4200 can load backend files on :3200 without JWT.
 
@@ -359,6 +386,50 @@ export class PhysicalVerificationController {
     @Request() req: AuthedReq,
   ) {
     return this.service.reviewDocument(id, Number(index), dto, req.user);
+  }
+
+  /** Form-builder document form resolved for each document of the case. */
+  @Get(':id/document-forms')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('VERIFICATION', 'VIEW', 'LIST')
+  getDocumentForms(@Param('id') id: string, @Request() req: AuthedReq) {
+    return this.service.getDocumentForms(id, req.user);
+  }
+
+  @Patch(':id/documents/:index/form')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_DOCUMENT_REVIEW', 'EDIT')
+  saveDocumentForm(
+    @Param('id') id: string,
+    @Param('index') index: string,
+    @Body() dto: SaveDocumentFormDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.saveDocumentForm(id, Number(index), dto, req.user);
+  }
+
+  @Post(':id/documents/:index/statement/generate')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_DOCUMENT_REVIEW', 'EDIT')
+  generateDocumentStatement(
+    @Param('id') id: string,
+    @Param('index') index: string,
+    @Body() dto: GenerateStatementDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.generateDocumentStatement(id, Number(index), dto, req.user);
+  }
+
+  @Patch(':id/documents/:index/statement')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_DOCUMENT_REVIEW', 'EDIT')
+  saveDocumentStatement(
+    @Param('id') id: string,
+    @Param('index') index: string,
+    @Body() dto: SaveStatementDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.saveDocumentStatement(id, Number(index), dto, req.user);
   }
 
   @Post(':id/submit-and-assign')
@@ -474,6 +545,38 @@ export class PhysicalVerificationController {
     @Request() req: AuthedReq,
   ) {
     return this.service.complete(id, req.user, dto);
+  }
+
+  /** Re-open a closed case (back to Sampler Review). Access is checked in the service. */
+  @Post(':id/reopen')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN)
+  reopen(@Param('id') id: string, @Body() dto: ReopenPhysicalVerificationDto, @Request() req: AuthedReq) {
+    return this.service.reopen(id, req.user, dto.comment);
+  }
+
+  @Get(':id/reopen-history')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER, Role.CLIENT_ADMIN, Role.CLIENT_USER)
+  reopenHistory(@Param('id') id: string, @Request() req: AuthedReq) {
+    return this.service.reopenHistory(id, req.user);
+  }
+
+  /** Overall verification statement for the report (generated from the case, editable). */
+  @Post(':id/report-statement/generate')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_FINAL_REPORT', 'EDIT')
+  generateReportStatement(@Param('id') id: string, @Request() req: AuthedReq) {
+    return this.service.generateReportStatement(id, req.user);
+  }
+
+  @Patch(':id/report-statement')
+  @Roles(Role.SUPER_ADMIN, Role.INTERNAL_USER)
+  @RequirePermissions('PV_FINAL_REPORT', 'EDIT')
+  saveReportStatement(
+    @Param('id') id: string,
+    @Body() dto: SaveStatementDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.service.saveReportStatement(id, dto, req.user);
   }
 
   @Patch(':id/final-status')

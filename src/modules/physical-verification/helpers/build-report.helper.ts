@@ -163,6 +163,7 @@ function buildVisitSummaries(
       longitude: geo?.longitude || agentLoc?.longitude || null,
       mapUrl: submission?.locationCapture?.mapUrl || null,
       photos: collectPhotos(visit, template),
+      statement: visit.formStatement?.text?.trim() || null,
     };
   });
 }
@@ -230,6 +231,12 @@ export function buildPhysicalReport(
     fileUrl: d.fileUrl,
     addressKey: d.addressKey ?? null,
     addressLabel: labelFor(d.addressKey),
+    reviewStatus: d.reviewStatus,
+    reviewNote: d.reviewNote ?? null,
+    formName: d.verificationForm?.templateName ?? null,
+    formAnswers: d.verificationForm?.answerRows ?? [],
+    formMatchPercent: d.verificationForm?.matchPercent ?? null,
+    statement: d.verificationForm?.statement?.text?.trim() || null,
   }));
 
   const visitSummaries = buildVisitSummaries(visits, template);
@@ -271,6 +278,8 @@ export function buildPhysicalReport(
       verifierNames: verifierNames || record.assignedFieldAgentName || '',
       autoApproved: summary.autoApproved,
       averageMatchPercent: summary.averageMatchPercent,
+      statement: record.reportStatement?.text?.trim() || null,
+      statementBy: record.reportStatement?.generatedByName ?? null,
     },
   };
 }

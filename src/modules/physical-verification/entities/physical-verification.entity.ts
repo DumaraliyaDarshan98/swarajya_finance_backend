@@ -18,6 +18,7 @@ import type {
   PhysicalVerificationStatus,
 } from '../interfaces/physical-verification.interface';
 import type { PhysicalVerificationPriority } from '../interfaces/physical-verification-visit.interface';
+import type { PhysicalFormStatement } from '../interfaces/physical-form-template.interface';
 
 export const PHYSICAL_VERIFICATION_MODES = [
   'DOCUMENT',
@@ -69,10 +70,10 @@ export class PhysicalVerification {
   @Column({ name: 'verification_sub_category', type: 'varchar', length: 100, nullable: true })
   verificationSubCategory: string | null;
 
-  /** Multi type/sub pairs for billing: [{ verificationTypeId, verificationSubCategoryId }] */
+  /** Multi type/sub pairs for billing; quantity = document count billed (default 1). */
   @Column({ name: 'verification_selections', type: 'json', nullable: true })
   verificationSelections:
-    | { verificationTypeId: string; verificationSubCategoryId: string }[]
+    | { verificationTypeId: string; verificationSubCategoryId: string; quantity?: number }[]
     | null;
 
   @Column({ name: 'applicant', type: 'json' })
@@ -168,6 +169,10 @@ export class PhysicalVerification {
 
   @Column({ name: 'final_status_at', type: 'datetime', nullable: true })
   finalStatusAt: Date | null;
+
+  /** Overall verification statement for the report; required before the report is generated. */
+  @Column({ name: 'report_statement', type: 'json', nullable: true })
+  reportStatement: PhysicalFormStatement | null;
 
   @CreateDateColumn()
   createdAt: Date;

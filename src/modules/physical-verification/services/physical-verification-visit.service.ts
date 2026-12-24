@@ -19,7 +19,12 @@ import { AssignFieldAgentDto } from '../dto/assign-field-agent.dto';
 import { SaveVisitFieldAgentSubmissionDto } from '../dto/save-visit-field-agent-submission.dto';
 import { UpdateAgentTrackingDto } from '../dto/update-agent-tracking.dto';
 import { AdminReviewNoteDto, RejectPhysicalVerificationDto } from '../dto/admin-review.dto';
-import { SubmitCustomFormAnswersDto } from '../dto/physical-form-template.dto';
+import { SaveStatementDto, SubmitCustomFormAnswersDto } from '../dto/physical-form-template.dto';
+import type { PhysicalFormTemplate } from '../entities/physical-form-template.entity';
+import {
+  generateFormStatement,
+  type StatementContext,
+} from '../helpers/physical-form-statement.helper';
 import { APIResponseInterface } from '../../../common/interfaces/response.interface';
 import { Role } from '../../../common/enums/role.enum';
 import { isPlatformStaff } from '../../../common/utils/platform-staff.util';
@@ -32,6 +37,7 @@ import {
   allVisitsApproved,
   buildVisitsFromParent,
   rollupParentStatus,
+  visitAddressLabel,
   visitPartiesLabel,
   type AddressCoord,
 } from '../helpers/visit-workflow.helper';
@@ -607,6 +613,7 @@ export class PhysicalVerificationVisitService {
     visit.customFormAnswers = answers;
     visit.formMatchPercent = matchPercent;
     visit.formAutoApproved = autoApproved;
+    visit.formStatement = null;
 
     await this.addLog(
       parent.id,
@@ -1094,6 +1101,156 @@ export class PhysicalVerificationVisitService {
       return this.parentRepo.save(parent);
     }
     return parent;
+  }
+
+  // ------------------------------------------------------------ verification statements
+
+  private visitStatementContext(
+    parent: PhysicalVerification,
+    visit: PhysicalVerificationVisit,
+    reviewerName: string | null,
+  ): StatementContext {
+    const submittedAt = visit.fieldAgentSubmission?.submittedAt;
+    return {
+      subject: 'VISIT',
+      requestNumber: parent.agreementNumber || parent.applicant?.agreementNumber || null,
+      applicantName: parent.applicant?.customerName || parent.customerName || null,
+      coApplicantName: parent.hasCoApplicant ? parent.coApplicant?.customerName || null : null,
+      addressType: visit.addressType === 'OFFICE' ? 'Office' : 'Residential',
+      address: visitAddressLabel(visit),
+      agentName: visit.assignedFieldAgentName,
+      reviewerName,
+      date: submittedAt ? new Date(submittedAt) : new Date(),
+    };
+  }
+
+  private async visitTemplate(
+    parent: PhysicalVerification,
+    visit: PhysicalVerificationVisit,
+  ): Promise<PhysicalFormTemplate | null> {
+    return (
+      (await this.formTemplateService.findById(visit.formTemplateId)) ??
+      (await this.formTemplateService.findActiveForCase(
+        parent.physicalVerificationType,
+        parent.verificationSubCategory || parent.fiType,
+      ))
+    );
+  }
+
+  private async loadVisitForStatement(
+    visitId: string,
+    user: AuthedUser,
+  ): Promise<{ visit: PhysicalVerificationVisit; parent: PhysicalVerification }> {
+    if (!isPlatformStaff(user.role)) {
+      throw new ForbiddenException('Only platform staff can write verification statements');
+    }
+    const visit = await this.findVisitOwned(visitId, user);
+    const parent = await this.parentRepo.findOne({ where: { id: visit.physicalVerificationId } });
+    if (!parent) throw new NotFoundException('Parent case not found');
+    if (['REPORT_GENERATED', 'CANCEL'].includes(parent.status)) {
+      throw new BadRequestException('The case is closed; the statement can no longer change');
+    }
+    if (!visit.customFormAnswers || !Object.keys(visit.customFormAnswers).length) {
+      throw new BadRequestException('The field agent has not submitted the visit form yet');
+    }
+    return { visit, parent };
+  }
+
+  /** Composes the statement from the agent's submitted answers. */
+  async generateVisitStatement(
+    visitId: string,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
+    const { visit, parent } = await this.loadVisitForStatement(visitId, user);
+    const template = await this.visitTemplate(parent, visit);
+    if (!template) {
+      throw new BadRequestException('No field visit form is configured for this verification type');
+    }
+    const performerName = await this.resolvePerformerName(user.sub);
+    const generated = generateFormStatement(
+      template,
+      visit.customFormAnswers ?? {},
+      this.visitStatementContext(parent, visit, performerName),
+    );
+    visit.formStatement = {
+      text: generated.text,
+      generatedAt: new Date().toISOString(),
+      generatedByUserId: user.sub ?? null,
+      generatedByName: performerName,
+      edited: false,
+    };
+    const saved = await this.visitRepo.save(visit);
+    await this.addLog(
+      parent.id,
+      saved.id,
+      'STATEMENT_GENERATED',
+      `${performerName ?? 'Sampler'} generated the verification statement for the ${visitPartiesLabel(saved) || saved.addressType} visit`,
+      user.sub,
+      { visitId: saved.id, outcome: generated.outcome, matchPercent: generated.matchPercent },
+    );
+    return { code: HttpStatus.OK, message: 'Statement generated', data: saved };
+  }
+
+  async saveVisitStatement(
+    visitId: string,
+    dto: SaveStatementDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
+    const { visit, parent } = await this.loadVisitForStatement(visitId, user);
+    const performerName = await this.resolvePerformerName(user.sub);
+    visit.formStatement = {
+      text: dto.text.trim(),
+      generatedAt: new Date().toISOString(),
+      generatedByUserId: user.sub ?? null,
+      generatedByName: performerName,
+      edited: true,
+    };
+    const saved = await this.visitRepo.save(visit);
+    await this.addLog(
+      parent.id,
+      saved.id,
+      'STATEMENT_UPDATED',
+      `${performerName ?? 'Sampler'} edited the verification statement for the ${visitPartiesLabel(saved) || saved.addressType} visit`,
+      user.sub,
+      { visitId: saved.id },
+    );
+    return { code: HttpStatus.OK, message: 'Statement saved', data: saved };
+  }
+
+  /** Before the report: compose statements for submitted visits that have none yet. */
+  async fillMissingVisitStatements(
+    parent: PhysicalVerification,
+    visits: PhysicalVerificationVisit[],
+    caseTemplate: PhysicalFormTemplate | null,
+  ): Promise<PhysicalVerificationVisit[]> {
+    const result: PhysicalVerificationVisit[] = [];
+    for (const visit of visits) {
+      const answers = visit.customFormAnswers ?? {};
+      if (visit.formStatement?.text?.trim() || !Object.keys(answers).length) {
+        result.push(visit);
+        continue;
+      }
+      const template =
+        (await this.formTemplateService.findById(visit.formTemplateId)) ?? caseTemplate;
+      if (!template) {
+        result.push(visit);
+        continue;
+      }
+      const generated = generateFormStatement(
+        template,
+        answers,
+        this.visitStatementContext(parent, visit, null),
+      );
+      visit.formStatement = {
+        text: generated.text,
+        generatedAt: new Date().toISOString(),
+        generatedByUserId: null,
+        generatedByName: 'System',
+        edited: false,
+      };
+      result.push(await this.visitRepo.save(visit));
+    }
+    return result;
   }
 
   async getVisitsForParentId(parentId: string): Promise<PhysicalVerificationVisit[]> {
