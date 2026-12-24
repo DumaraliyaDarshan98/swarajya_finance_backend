@@ -629,7 +629,7 @@ export class TrainingService {
         trainingId: trainings[0].id,
         userTrainingId: progressMap.get(trainings[0].id)?.id ?? null,
         certificateNumber,
-        recipientName: user.fullName,
+        recipientName: (await this.resolveFullNames([userId])).get(userId) || user.fullName,
         trainingTitle,
         role: curriculumKey,
         issuedAt: now,
@@ -1005,7 +1005,26 @@ export class TrainingService {
       }
       result.push({ ...c, roleLabel: label });
     }
-    return result;
+    const names = await this.resolveFullNames([...new Set(certificates.map((c) => c.userId))]);
+    return result.map((c) => ({ ...c, recipientName: names.get(c.userId) || c.recipientName }));
+  }
+
+  /** Full name per user: field agents use first + middle + last from their profile. */
+  private async resolveFullNames(userIds: string[]): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    const ids = userIds.filter(Boolean);
+    if (!ids.length) return map;
+    const users = await this.userRepo.find({ where: { id: In(ids) } });
+    for (const u of users) {
+      if (u.fullName?.trim()) map.set(u.id, u.fullName.trim());
+    }
+    const agents = await this.fieldAssistantRepo.find({ where: { userId: In(ids) } });
+    for (const fa of agents) {
+      const parts = [fa.firstName, fa.middleName, fa.lastName].map((p) => p?.trim()).filter(Boolean).join(' ');
+      const name = parts || fa.fullName?.trim();
+      if (fa.userId && name) map.set(fa.userId, name);
+    }
+    return map;
   }
 
   private looksLikeUuid(value: string): boolean {

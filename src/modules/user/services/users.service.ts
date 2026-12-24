@@ -569,6 +569,19 @@ export class UsersService {
     }
     const reportingPersons = await this.hierarchy.getReportingPersons(userId);
     const { password, resetToken, resetTokenExpiry, ...safe } = user;
+    // Self-registered client admins only have contact details on the client record.
+    if (safe.role === Role.CLIENT_ADMIN && safe.client) {
+      const c = safe.client;
+      safe.fullName ||= c.contactPerson ?? safe.fullName;
+      safe.mobileNumber ||= c.mobileNumber || c.phone || null;
+      safe.country ||= c.country || 'India';
+      safe.state ||= c.state ?? null;
+      safe.city ||= c.city ?? null;
+      safe.pincode ||= c.pinCode ?? null;
+      if (!safe.flatPlotNo && !safe.addressLine1 && !safe.addressLine2 && !safe.landmark) {
+        safe.addressLine1 = c.address ?? null;
+      }
+    }
     return {
       code: HttpStatus.OK,
       message: 'Profile fetched successfully',

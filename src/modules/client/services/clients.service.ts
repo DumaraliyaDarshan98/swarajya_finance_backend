@@ -513,6 +513,8 @@ export class ClientsService {
       email: normalizedEmail,
       password: hashedPassword,
       role: Role.CLIENT_ADMIN,
+      mobileNumber: mobile,
+      country: client.country ?? 'India',
       client: client,
     });
 

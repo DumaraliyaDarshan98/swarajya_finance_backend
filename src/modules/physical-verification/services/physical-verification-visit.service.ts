@@ -18,7 +18,11 @@ import { PhysicalLog, PhysicalLogAction } from '../entities/physical-log.entity'
 import { AssignFieldAgentDto } from '../dto/assign-field-agent.dto';
 import { SaveVisitFieldAgentSubmissionDto } from '../dto/save-visit-field-agent-submission.dto';
 import { UpdateAgentTrackingDto } from '../dto/update-agent-tracking.dto';
-import { AdminReviewNoteDto, RejectPhysicalVerificationDto } from '../dto/admin-review.dto';
+import {
+  AdminReviewNoteDto,
+  RejectPhysicalVerificationDto,
+  RescheduleVisitDto,
+} from '../dto/admin-review.dto';
 import { SaveStatementDto, SubmitCustomFormAnswersDto } from '../dto/physical-form-template.dto';
 import type { PhysicalFormTemplate } from '../entities/physical-form-template.entity';
 import {
@@ -952,6 +956,7 @@ export class PhysicalVerificationVisitService {
     visit.fieldAgentSubmission = null;
     visit.rejectionReason = null;
     visit.adminReviewNote = null;
+    visit.rescheduledTo = null;
     visit.status = 'IN_PROGRESS';
 
     const saved = await this.visitRepo.save(visit);
@@ -974,6 +979,62 @@ export class PhysicalVerificationVisitService {
       data: saved,
       declinedAgentUserId,
     };
+  }
+
+  /** Field agent moves an open visit to a later date; every change is kept on the visit and logged. */
+  async rescheduleVisit(
+    visitId: string,
+    dto: RescheduleVisitDto,
+    user: AuthedUser,
+  ): Promise<APIResponseInterface<PhysicalVerificationVisit>> {
+    if (user.role !== Role.FIELD_AGENT) {
+      throw new ForbiddenException('Only the assigned field agent can reschedule a visit');
+    }
+    const visit = await this.findVisitOwned(visitId, user);
+    await this.ensureParentNotCompleted(visit.physicalVerificationId);
+    if (!['AGENT_ASSIGNED', 'AGENT_DRAFT'].includes(visit.status)) {
+      throw new BadRequestException('Only visits that are not submitted yet can be rescheduled');
+    }
+    if (visit.fieldAgentSubmission?.agentTracking?.isDriving) {
+      throw new BadRequestException('End the trip before rescheduling this visit');
+    }
+
+    const reason = dto.reason?.trim();
+    if (!reason) throw new BadRequestException('Add the reason for rescheduling');
+    const date = dto.date;
+    const [y, m, d] = date.split('-').map(Number);
+    const parsed = new Date(y, m - 1, d);
+    if (parsed.getFullYear() !== y || parsed.getMonth() !== m - 1 || parsed.getDate() !== d) {
+      throw new BadRequestException('Select a valid date');
+    }
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const maxDate = new Date(today);
+    maxDate.setDate(maxDate.getDate() + 60);
+    if (parsed <= today) throw new BadRequestException('Select a date after today');
+    if (parsed > maxDate) throw new BadRequestException('A visit can be rescheduled up to 60 days ahead');
+    const previous = visit.rescheduledTo ? String(visit.rescheduledTo).slice(0, 10) : null;
+    if (previous === date) throw new BadRequestException('The visit is already scheduled for this date');
+
+    const performerName = (await this.resolvePerformerName(user.sub)) ?? visit.assignedFieldAgentName ?? null;
+    visit.rescheduledTo = date;
+    visit.rescheduleHistory = [
+      ...(visit.rescheduleHistory ?? []),
+      { from: previous, to: date, reason, byUserId: user.sub ?? null, byName: performerName, at: new Date().toISOString() },
+    ];
+    const saved = await this.visitRepo.save(visit);
+
+    const label = visit.addressType === 'RESIDENTIAL' ? 'Residential' : 'Office';
+    const when = parsed.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    await this.addLog(
+      visit.physicalVerificationId,
+      saved.id,
+      'VISIT_RESCHEDULED',
+      `${performerName ?? 'Field agent'} rescheduled the ${label} visit to ${when}: ${reason}`,
+      user.sub,
+      { addressType: visit.addressType, from: previous, to: date, reason },
+    );
+    return { code: HttpStatus.OK, message: `Visit rescheduled to ${when}`, data: saved };
   }
 
   async approveVisit(

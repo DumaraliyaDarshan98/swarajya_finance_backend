@@ -38,6 +38,7 @@ import {
   AdminReviewNoteDto,
   RejectPhysicalVerificationDto,
   ReopenPhysicalVerificationDto,
+  RescheduleVisitDto,
 } from '../dto/admin-review.dto';
 import {
   GenerateStatementDto,
@@ -232,6 +233,16 @@ export class PhysicalVerificationController {
     @Request() req: AuthedReq,
   ) {
     return this.service.declineVisitAndRequeue(visitId, req.user);
+  }
+
+  @Post('visits/:visitId/reschedule')
+  @Roles(Role.FIELD_AGENT)
+  rescheduleVisit(
+    @Param('visitId') visitId: string,
+    @Body() dto: RescheduleVisitDto,
+    @Request() req: AuthedReq,
+  ) {
+    return this.visitService.rescheduleVisit(visitId, dto, req.user);
   }
 
   @Post('visits/:visitId/re-auto-assign')

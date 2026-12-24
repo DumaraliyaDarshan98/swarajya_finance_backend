@@ -19,6 +19,16 @@ import type {
 } from '../interfaces/physical-verification-visit.interface';
 import type { PhysicalFormStatement } from '../interfaces/physical-form-template.interface';
 
+export type VisitRescheduleEntry = {
+  /** YYYY-MM-DD the visit was moved from (null = never scheduled before). */
+  from: string | null;
+  to: string;
+  reason: string;
+  byUserId: string | null;
+  byName: string | null;
+  at: string;
+};
+
 export type VisitAutoAssignMeta = {
   declinedAgentUserIds?: string[];
   attempts?: number;
@@ -90,6 +100,14 @@ export class PhysicalVerificationVisit {
   /** Decline history + retry count for visit-level auto-assign pipeline. */
   @Column({ name: 'auto_assign_meta', type: 'json', nullable: true })
   autoAssignMeta: VisitAutoAssignMeta | null;
+
+  /** Date the field agent moved the visit to (YYYY-MM-DD). */
+  @Column({ name: 'rescheduled_to', type: 'date', nullable: true })
+  rescheduledTo: string | null;
+
+  /** Every reschedule, oldest first. */
+  @Column({ name: 'reschedule_history', type: 'json', nullable: true })
+  rescheduleHistory: VisitRescheduleEntry[] | null;
 
   @CreateDateColumn()
   createdAt: Date;
